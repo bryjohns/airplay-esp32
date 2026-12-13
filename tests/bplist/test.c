@@ -27,7 +27,35 @@ static size_t build_info(uint8_t *out, size_t capacity, const char *name) {
                                     key, sizeof(key), 0x1e5a7ffff7ULL, 1);
 }
 
+static void print_string(const char *str, void *ctx) {
+  (void)ctx;
+  printf("%s\n", str);
+}
+
+static void ignore_string(const char *str, void *ctx) {
+  (void)str;
+  (void)ctx;
+}
+
+/* Every string in a SETPEERS/SETPEERSX body, one per line; every truncation
+ * must be survived (ASan) first. */
+static int strings(void) {
+  static uint8_t body[8192];
+  size_t len = fread(body, 1, sizeof(body), stdin);
+  for (size_t cut = 0; cut < len; cut++) {
+    uint8_t *copy = malloc(cut ? cut : 1);
+    memcpy(copy, body, cut);
+    (void)bplist_for_each_string(copy, cut, ignore_string, NULL);
+    free(copy);
+  }
+  (void)bplist_for_each_string(body, len, print_string, NULL);
+  return 0;
+}
+
 int main(int argc, char **argv) {
+  if (argc == 2 && strcmp(argv[1], "strings") == 0) {
+    return strings();
+  }
   if (argc != 2 || strlen(argv[1]) % 2 != 0) {
     return 1;
   }

@@ -44,6 +44,7 @@ with tempfile.TemporaryDirectory(prefix="bplist-tests-") as temporary:
         "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
         "-I", str(build), "-I", str(ROOT / "main/plist"),
         str(HERE / "test.c"), str(ROOT / "main/plist/bplist_builder.c"),
+        str(ROOT / "main/plist/bplist_parser.c"),
         "-o", str(build / "test"),
     ]
     print("Binary plist Unicode and capacity tests", flush=True)
@@ -63,6 +64,25 @@ with tempfile.TemporaryDirectory(prefix="bplist-tests-") as temporary:
         assert result.returncode == 2 and not result.stdout, (
             encoded, result.returncode, result.stderr.decode(errors="replace")
         )
+    binary = plistlib.FMT_BINARY
+    # SETPEERS (an array of addresses) and SETPEERSX (dictionaries with an
+    # Addresses array): every string comes out, wherever it is held.
+    def strings(body):
+        result = subprocess.run([str(build / "test"), "strings"], input=body,
+                                check=True, stdout=subprocess.PIPE)
+        return set(result.stdout.decode().splitlines())
+
+    peers = ["192.168.1.10", "fe80::1c2b:3d4e:5f60:7182", "192.168.1.11"]
+    assert strings(plistlib.dumps(peers, fmt=binary)) == set(peers)
+    peersx = [{"Addresses": peers[:2], "ID": "A1B2C3D4-0000-4000-8000-1234",
+               "SupportsClockPortMatchingOverride": True},
+              {"Addresses": ["192.168.1.11"], "ID": "E5F6",
+               "ClockPorts": {"E5F6": 319}}]
+    found = strings(plistlib.dumps(peersx, fmt=binary))
+    assert set(peers) <= found, found
+    assert strings(b"bplist00" + b"\xff" * 40) == set()
+    print("PASS: SETPEERS/SETPEERSX peer strings, every truncation")
+
     print(
         f"PASS: {len(VALID_NAMES)} Unicode round-trips with every output capacity; "
         f"{len(INVALID_NAMES)} malformed UTF-8 sequences rejected"

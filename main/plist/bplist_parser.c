@@ -1300,3 +1300,34 @@ bool bplist_find_stream_crypto(const uint8_t *plist, size_t plist_len,
 
   return found;
 }
+
+size_t bplist_for_each_string(const uint8_t *plist, size_t plist_len,
+                              void (*fn)(const char *str, void *ctx),
+                              void *ctx) {
+  if (!plist || !fn || plist_len < 40 || memcmp(plist, "bplist00", 8) != 0) {
+    return 0;
+  }
+  uint8_t offset_size, ref_size;
+  uint64_t num_objects, top, table;
+  if (!bplist_parse_trailer(plist, plist_len, &offset_size, &ref_size,
+                            &num_objects, &top, &table) ||
+      table < 8 || table > plist_len - 32 || top >= num_objects ||
+      num_objects > (plist_len - 32 - table) / offset_size) {
+    return 0;
+  }
+  size_t calls = 0;
+  for (uint64_t i = 0; i < num_objects; i++) {
+    uint64_t offset = bplist_get_offset(plist, table, offset_size, i);
+    char str[64];
+    if (offset < 8 || offset >= table) {
+      break;
+    }
+    const uint8_t type = plist[offset] & 0xF0;
+    if ((type == BPLIST_STRING || type == BPLIST_UNICODE) &&
+        bplist_read_string(plist, table, offset, str, sizeof(str))) {
+      fn(str, ctx);
+      calls++;
+    }
+  }
+  return calls;
+}
