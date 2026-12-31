@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "driver/gpio.h"
 #include "driver/temperature_sensor.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -20,11 +22,17 @@
 #include "settings.h"
 #include "update_c3.h"
 #include "wifi.h"
+#include "wifi_setup_c3.h"
 
 #define STATUS_PERIOD_MS 5000
+#define JOIN_TIMEOUT_MS  60000
+#define BOOT_BUTTON      GPIO_NUM_9
+#define BUTTON_POLL_MS   250
+#define BUTTON_HOLD_MS   3000
+#define SETUP_WANTED     0x5E7004A1U
 
 // setup_board.py follows the log, so it depends on the wording of AIRPLAY
-// READY, MEM running, NO WIFI SAVED and the Wi-Fi messages in wifi_c3.c.
+// READY, MEM running, WIFI SETUP and the Wi-Fi messages in wifi_c3.c.
 static const char *TAG = "main_c3";
 
 static void log_memory(const char *stage) {
@@ -44,12 +52,30 @@ static void init_nvs(void) {
   ESP_ERROR_CHECK(err);
 }
 
+// Survives a restart but not a power cut, which leaves noise in it.
+static RTC_NOINIT_ATTR uint32_t s_setup_wanted;
+
 static void join_wifi(void) {
-  while (!wifi_start_sta()) {
-    ESP_LOGE(TAG, "NO WIFI SAVED: run setup_board.py over USB");
-    vTaskDelay(pdMS_TO_TICKS(5000));
+  const bool wanted =
+      s_setup_wanted == SETUP_WANTED && esp_reset_reason() == ESP_RST_SW;
+  s_setup_wanted = 0;
+  if (wanted || !wifi_start_sta() || !wifi_wait_connected(JOIN_TIMEOUT_MS)) {
+    wifi_setup_run();
   }
-  wifi_wait_connected(0);
+}
+
+static void restart_into_setup_if_held(void) {
+  static uint32_t held_ms;
+  held_ms = gpio_get_level(BOOT_BUTTON) ? 0 : held_ms + BUTTON_POLL_MS;
+  if (held_ms < BUTTON_HOLD_MS) {
+    return;
+  }
+  ESP_LOGW(TAG, "BOOT held: release it for Wi-Fi set-up");
+  while (!gpio_get_level(BOOT_BUTTON)) { // held at a reset, it stops the start
+    vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
+  }
+  s_setup_wanted = SETUP_WANTED;
+  esp_restart();
 }
 
 static void log_status_forever(void) {
@@ -61,8 +87,13 @@ static void log_status_forever(void) {
     ESP_LOGW(TAG, "No chip temperature");
     chip = NULL;
   }
+  gpio_set_direction(BOOT_BUTTON, GPIO_MODE_INPUT);
+  gpio_pullup_en(BOOT_BUTTON);
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(STATUS_PERIOD_MS));
+    for (int ms = 0; ms < STATUS_PERIOD_MS; ms += BUTTON_POLL_MS) {
+      vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
+      restart_into_setup_if_held();
+    }
     log_memory("running");
     float celsius;
     if (chip && temperature_sensor_get_celsius(chip, &celsius) == ESP_OK) {

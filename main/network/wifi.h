@@ -15,11 +15,17 @@
 void wifi_init_apsta(const char *ap_ssid, const char *ap_password);
 
 /**
- * ESP32-C3 only: join the saved network, without a set-up hotspot, and keep
- * retrying for as long as the device runs.
+ * ESP32-C3 only: join the saved network, and keep retrying until
+ * wifi_start_hotspot().
  * @return false if no network has been saved
  */
 bool wifi_start_sta(void);
+
+/** ESP32-C3 only: stop joining, and open a network without a password. */
+void wifi_start_hotspot(const char *ssid);
+
+/** ESP32-C3 only: why joining last failed (wifi_err_reason_t), or 0. */
+int wifi_last_failure(void);
 
 typedef struct {
   int rssi; // dBm, 0 when not connected

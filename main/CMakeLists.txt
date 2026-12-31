@@ -55,10 +55,11 @@ set( SRC_FILES
 
 if(CONFIG_IDF_TARGET_ESP32C3)
     list(REMOVE_ITEM SRC_FILES "main.c" "network/web_server.c" "network/ota.c"
-         "network/dns_server.c" "network/log_stream.c" "network/wifi.c"
+         "network/log_stream.c" "network/wifi.c"
          "led.c" "buttons.c")
     list(APPEND SRC_FILES "main_c3.c" "network/wifi_c3.c" "network/update_c3.c"
-         "c3_stubs.c")
+         "network/wifi_setup_c3.c" "c3_stubs.c")
+    set(EMBEDDED "network/wifi_setup.html")
     set_source_files_properties("audio/rtp_resend.c" PROPERTIES
         COMPILE_DEFINITIONS "RTP_RESEND_PACKETS_PER_SECOND=160U")
 endif()
@@ -169,6 +170,7 @@ idf_component_register(
     SRCS ${SRC_FILES}
     INCLUDE_DIRS ${INC_DIRS}
     PRIV_REQUIRES ${DEPS}
+    EMBED_TXTFILES ${EMBEDDED}
 )
 
 # Enable function wrapping for abort() to intercept panics and mute GPIO

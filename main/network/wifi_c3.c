@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Station-only: the set-up hotspot of wifi.c costs RAM this chip does not have.
+// Leaner than wifi.c: the hotspot runs only during set-up, never with AirPlay.
 #include "wifi.h"
 
 #include <stdio.h>
@@ -37,6 +37,7 @@ static EventGroupHandle_t s_events;
 static esp_netif_t *s_netif;
 static esp_timer_handle_t s_retry;
 static int s_fails;
+static int s_last_reason;
 static bool s_reduced_power;
 static uint32_t s_drops;
 static enum { STAYING, LEAVING, JOINING } s_move;
@@ -140,6 +141,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     s_drops += was_connected;
     pin_access_point(NULL);
     s_fails++;
+    s_last_reason = d->reason;
     ESP_LOGW(TAG, "Not connected: reason %d, rssi %d, attempt %d", d->reason,
              d->rssi, s_fails);
     // Many "SuperMini" boards cannot join at full power because of their
@@ -166,9 +168,23 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
              IP2STR(&e->ip_info.ip), ap.rssi, ap.primary,
              s_reduced_power ? "reduced" : "full");
     s_fails = 0;
+    s_last_reason = 0;
     s_move = STAYING;
     xEventGroupSetBits(s_events, CONNECTED_BIT);
   }
+}
+
+static void init_driver(void) {
+  if (s_events) {
+    return;
+  }
+  s_events = xEventGroupCreate();
+  ESP_ERROR_CHECK(esp_netif_init());
+  ESP_ERROR_CHECK(esp_event_loop_create_default());
+  s_netif = esp_netif_create_default_wifi_sta();
+  wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+  ESP_ERROR_CHECK(esp_wifi_init(&init));
+  ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
 }
 
 bool wifi_start_sta(void) {
@@ -179,10 +195,7 @@ bool wifi_start_sta(void) {
   }
   settings_get_wifi_password(password, sizeof(password));
 
-  s_events = xEventGroupCreate();
-  ESP_ERROR_CHECK(esp_netif_init());
-  ESP_ERROR_CHECK(esp_event_loop_create_default());
-  s_netif = esp_netif_create_default_wifi_sta();
+  init_driver();
   char name[65];
   settings_get_device_name(name, sizeof(name));
   wifi_set_hostname(name);
@@ -200,10 +213,6 @@ bool wifi_start_sta(void) {
   ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                              on_event, NULL));
 
-  wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-  ESP_ERROR_CHECK(esp_wifi_init(&init));
-  ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
-
   wifi_config_t cfg = {.sta = {.scan_method = WIFI_ALL_CHANNEL_SCAN,
                                .sort_method = WIFI_CONNECT_AP_BY_SIGNAL,
                                .sae_pwe_h2e = WPA3_SAE_PWE_BOTH}};
@@ -218,6 +227,28 @@ bool wifi_start_sta(void) {
   ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
   ESP_ERROR_CHECK(esp_wifi_start());
   return true;
+}
+
+void wifi_start_hotspot(const char *ssid) {
+  init_driver();
+  if (s_retry) {
+    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event);
+    esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event);
+    esp_timer_stop(s_retry);
+    ESP_ERROR_CHECK(esp_wifi_stop());
+  }
+  esp_netif_create_default_wifi_ap();
+  wifi_config_t cfg = {
+      .ap = {.max_connection = 2, .authmode = WIFI_AUTH_OPEN, .channel = 1}};
+  strlcpy((char *)cfg.ap.ssid, ssid, sizeof(cfg.ap.ssid));
+  ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA)); // STA to scan with
+  ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &cfg));
+  ESP_ERROR_CHECK(esp_wifi_start());
+  esp_wifi_set_max_tx_power(TX_POWER_REDUCED); // the phone is close
+}
+
+int wifi_last_failure(void) {
+  return s_last_reason;
 }
 
 bool wifi_wait_connected(uint32_t timeout_ms) {

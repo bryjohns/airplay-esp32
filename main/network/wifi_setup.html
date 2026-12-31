@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speaker setup</title>
+<style>
+:root { color-scheme: light dark; --line: #8884; --accent: #0a6cff; }
+* { box-sizing: border-box; }
+body { font: 17px/1.4 system-ui, sans-serif; max-width: 26rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+h1 { font-size: 1.6rem; margin: 0 0 1rem; }
+label { display: block; margin: 1.1rem 0 .35rem; font-weight: 600; }
+input, select, button { font: inherit; width: 100%; padding: .75rem; border: 1px solid var(--line); border-radius: .6rem; background: Field; color: FieldText; }
+button { margin-top: 1.6rem; background: var(--accent); color: #fff; border: 0; font-weight: 600; }
+button:disabled { opacity: .5; }
+.show { font-weight: 400; display: flex; gap: .5rem; align-items: center; }
+.show input { width: auto; }
+.note { padding: .75rem; border-radius: .6rem; border: 1px solid #d33; }
+.hint { opacity: .7; font-size: .9rem; margin: .35rem 0 0; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Speaker setup</h1>
+<form id="form">
+  <p class="note" id="problem" hidden></p>
+  <label for="name">Speaker name</label>
+  <input id="name" maxlength="63" autocomplete="off" required>
+  <p class="hint">This is what you will see in the AirPlay list.</p>
+  <label for="network">Your Wi-Fi</label>
+  <select id="network"></select>
+  <input id="other" maxlength="32" placeholder="Wi-Fi name" autocapitalize="none" autocorrect="off" aria-label="Wi-Fi name" hidden>
+  <p class="hint">Only 2.4 GHz networks work.</p>
+  <div id="secret">
+    <label for="password">Wi-Fi password</label>
+    <input id="password" type="password" maxlength="64" autocapitalize="none" autocorrect="off" autocomplete="off">
+    <label class="show"><input type="checkbox" id="show"> Show password</label>
+  </div>
+  <button id="save">Connect</button>
+</form>
+<div id="done" hidden>
+  <p>Saved. The speaker is restarting and joining <b id="joined"></b>.</p>
+  <p>Put your phone back on your own Wi-Fi. In about 30 seconds, <b id="called"></b> should be in the AirPlay list.</p>
+  <p>If it is not there after two minutes, join the setup network again: this page will say what went wrong.</p>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const PROBLEMS = {
+  password: s => `The speaker could not join “${s}”. The password is probably wrong.`,
+  missing: s => `The speaker could not find “${s}”. Check that the router is on, close enough, and has 2.4 GHz Wi-Fi.`,
+  other: s => `The speaker could not join “${s}”. Try again.`,
+};
+let networks = [];
+
+function chosen() {
+  const n = networks[$("network").value];
+  $("other").hidden = !!n;
+  $("other").required = !n;
+  $("secret").hidden = !!n && n.open;
+  return n ? n.ssid : $("other").value;
+}
+
+async function load() {
+  const state = await (await fetch("/state")).json();
+  networks = state.networks || [];
+  $("name").value = state.name;
+  $("network").replaceChildren(
+    ...networks.map((n, i) => new Option(n.ssid + (n.signal < -75 ? " (weak)" : ""), i)),
+    new Option("Another network…", "other"));
+  const saved = networks.findIndex(n => n.ssid === state.ssid);
+  if (saved >= 0) $("network").value = saved;
+  else if (state.ssid) { $("network").value = "other"; $("other").value = state.ssid; }
+  if (state.problem) {
+    $("problem").textContent = PROBLEMS[state.problem](state.ssid);
+    $("problem").hidden = false;
+  }
+  chosen();
+}
+
+function fail(text) {
+  $("problem").textContent = text;
+  $("problem").hidden = false;
+  $("save").disabled = false;
+  scrollTo(0, 0);
+}
+
+$("network").onchange = chosen;
+$("show").onchange = e => $("password").type = e.target.checked ? "text" : "password";
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const ssid = chosen(), bytes = s => new TextEncoder().encode(s).length;
+  const password = $("secret").hidden ? "" : $("password").value;
+  const name = $("name").value.trim();
+  if (!name || bytes(name) > 63) return fail("Choose a shorter speaker name.");
+  if (password && bytes(password) < 8) return fail("A Wi-Fi password has at least 8 characters.");
+  $("save").disabled = true;
+  try {
+    const reply = await fetch("/save", { method: "POST", body: JSON.stringify({ name, ssid, password }) });
+    if (!reply.ok) return fail("The speaker did not accept these details. Check them and try again.");
+  } catch {
+    return fail("The speaker did not answer. Check that your phone is still on the setup network.");
+  }
+  $("joined").textContent = ssid;
+  $("called").textContent = name;
+  $("form").hidden = true;
+  $("done").hidden = false;
+};
+load().catch(() => fail("Could not read from the speaker. Close this page and open it again."));
+</script>
+</body>
+</html>
