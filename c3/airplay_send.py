@@ -157,21 +157,22 @@ CLOCK = 0x1122334455667788
 now_ptp = lambda: time.perf_counter_ns() + 10**15
 
 
-def ptp(host, stop):
+def ptp(a, stop):
     s, seq = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), 0
 
     def msg(kind, ns):
         return (
             struct.pack(">BBHBBHqI", kind, 2, 44, 0, 0, 0x0200 if kind == 0 else 0, 0, 0)
-            + struct.pack(">QHHBb", CLOCK, 1, seq, 0, -3)
+            + struct.pack(">QHHBb", clock, 1, seq, 0, -3)
             + struct.pack(">HII", 0, ns // 10**9, ns % 10**9)
         )
 
     while not stop.is_set():
-        t = now_ptp()
-        s.sendto(msg(0, 0), (host, 319))
+        clock, shift = a.master  # keep SYNC and FOLLOW_UP on the same clock
+        t = now_ptp() + shift * 10**9
+        s.sendto(msg(0, 0), (a.host, 319))
         time.sleep(0.002)
-        s.sendto(msg(8, t), (host, 320))
+        s.sendto(msg(8, t), (a.host, 320))
         seq = (seq + 1) & 0xFFFF
         stop.wait(0.123)
 
@@ -389,13 +390,14 @@ def play_buffered(c, a, stop):
     threading.Thread(target=sender, daemon=True).start()
 
     def play(rtp):
+        clock, shift = a.master
         sec = now_ptp() // 10**9 + 2
         c.plist(
             "SETRATEANCHORTIME",
             "rtsp://x/1",
             {
-                "networkTimeTimelineID": CLOCK,
-                "networkTimeSecs": sec,
+                "networkTimeTimelineID": clock,
+                "networkTimeSecs": sec + shift,
                 "networkTimeFrac": 0,
                 "rtpTime": rtp,
                 "rate": 1,
@@ -418,6 +420,11 @@ def play_buffered(c, a, stop):
             say(
                 f"playing {at:5.1f} s, sent ahead {lead['now'] - at:5.2f} s, lowest {lead['min']:5.2f} s, reply {c.ms:.0f} ms"
             )
+        if a.handover and not a.master[1] and at > a.seconds / 3:
+            # Both masters send from this PC. No new anchor until pause/play.
+            c.plist("SETPEERS", "rtsp://x/1", [c.sock.getsockname()[0]])
+            a.master = (CLOCK + 1 if a.handover == "peer" else CLOCK, 31 * 60)
+            say(f"PTP handover at {at:.1f} s: {a.master[0]:016x}, +31 min")
         if a.pause and not paused and at > a.seconds / 2:
             paused, rtp = True, 44100 + int(at * 44100)
             c.plist("SETRATEANCHORTIME", "rtsp://x/1", {"rate": 0})
@@ -448,10 +455,15 @@ def main():
     ap.add_argument("--stale", type=int, default=0, help="buffered mode: first send this many packets of an old position, as Pandora does")
     ap.add_argument("--record-first", action="store_true", help="buffered mode: RECORD before the stream is set up, as an iPhone does")
     ap.add_argument("--pause", action="store_true", help="pause for 3 s halfway through")
+    ap.add_argument("--handover", choices=("peer", "jump"),
+                    help="buffered mode: move PTP ahead 31 min under a new (peer) or the same (jump) clock ID")
     a = ap.parse_args()
+    a.master = (CLOCK, 0)
     stop = threading.Event()
     live = a.file.endswith(".alac")
 
+    if a.handover and live:
+        ap.error("--handover needs a buffered AAC file")
     c = Rtsp(a.host)
     info = plistlib.loads(c.ask("GET", "/info"))
     say(f"speaker: {info.get('name')} {info.get('model')}")
@@ -472,7 +484,7 @@ def main():
         },
     )
     event = socket.create_connection((a.host, r["eventPort"]), 5)
-    threading.Thread(target=ptp, args=(a.host, stop), daemon=True).start()
+    threading.Thread(target=ptp, args=(a, stop), daemon=True).start()
     c.plist("SETPEERS", "rtsp://x/1", [me])
     if a.record_first:
         c.ask("RECORD", "rtsp://x/1")
