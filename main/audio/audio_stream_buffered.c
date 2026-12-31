@@ -150,6 +150,8 @@ static void buffered_audio_task(void *pvParameters) {
       uint32_t timestamp =
           (packet[4] << 24) | (packet[5] << 16) | (packet[6] << 8) | packet[7];
 
+      audio_receiver_drop_leftover(timestamp);
+
       // Snapshot the epoch before the gate so a seek that lands between the
       // gate and the decode invalidates this packet rather than letting it
       // reach the timeline of the new segment.

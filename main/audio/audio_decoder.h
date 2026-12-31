@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "sdkconfig.h"
+
 #include "audio_receiver.h"
 
 typedef struct audio_decoder audio_decoder_t;
@@ -18,6 +20,23 @@ typedef struct {
 typedef struct {
   int channels;
 } audio_decode_info_t;
+
+/* Memory set aside for the AAC decoder on boards without PSRAM.  A realtime
+ * stream, which has no use for that decoder, may borrow it. */
+#ifdef CONFIG_SPIRAM
+static inline void audio_decoder_block_reserve(void) {
+}
+static inline uint8_t *audio_decoder_block_borrow(size_t *bytes) {
+  (void)bytes;
+  return NULL;
+}
+static inline void audio_decoder_block_return(void) {
+}
+#else
+void audio_decoder_block_reserve(void);
+uint8_t *audio_decoder_block_borrow(size_t *bytes);
+void audio_decoder_block_return(void);
+#endif
 
 audio_decoder_t *audio_decoder_create(const audio_decoder_config_t *config);
 void audio_decoder_destroy(audio_decoder_t *decoder);

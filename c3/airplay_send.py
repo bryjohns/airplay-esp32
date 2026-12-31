@@ -356,7 +356,10 @@ def play_buffered(c, a, stop):
     audio = socket.create_connection((a.host, r["dataPort"]), 5)
     audio.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
     audio.settimeout(30)
-    c.ask("RECORD", "rtsp://x/1")
+    if not a.record_first:
+        c.ask("RECORD", "rtsp://x/1")
+    if a.stale:
+        c.ask("FLUSHBUFFERED", "rtsp://x/1")
     c.ask("SET_PARAMETER", "rtsp://x/1", f"volume: {a.volume:.6f}\r\n".encode(), "text/parameters")
     say(f"stream open, port {r['dataPort']}, speaker buffer {r.get('audioBufferSize')}")
 
@@ -371,12 +374,13 @@ def play_buffered(c, a, stop):
                     say(f"freeze {a.freeze}s")
                     time.sleep(a.freeze)
                     next_freeze = time.monotonic() + 8
-                head = struct.pack(">BBHII", 0x80, k >> 16 & 255, k & 0xFFFF, 44100 + k * 1024, 0)
+                rtp = 44100 + (k - a.stale) * 1024 if k >= a.stale else 1104651904 + k * 1024
+                head = struct.pack(">BBHII", 0x80, k >> 16 & 255, k & 0xFFFF, rtp, 0)
                 nonce = struct.pack("<Q", k)
                 pkt = head + box.encrypt(b"\0" * 4 + nonce, frames[k % len(frames)], head[4:12]) + nonce
                 audio.sendall(struct.pack(">H", len(pkt) + 2) + pkt)
                 k += 1
-                lead["now"] = k * 1024 / 44100
+                lead["now"] = (k - a.stale) * 1024 / 44100
         except OSError as e:
             if not stop.is_set():
                 say(f"AUDIO CONNECTION FAILED: {e}")
@@ -399,6 +403,7 @@ def play_buffered(c, a, stop):
         )
         return sec
 
+    time.sleep(0.2 if a.stale else 0)
     start = play(44100)
     end, tick, paused = time.monotonic() + a.seconds + 2, 0, False
     while time.monotonic() < end and not stop.is_set():
@@ -440,6 +445,8 @@ def main():
     )
     ap.add_argument("--loss", type=float, default=0, help="live mode: lose this %% of packets")
     ap.add_argument("--live-first", metavar="ALAC", help="play this live for 6 s, then change to FILE without stopping")
+    ap.add_argument("--stale", type=int, default=0, help="buffered mode: first send this many packets of an old position, as Pandora does")
+    ap.add_argument("--record-first", action="store_true", help="buffered mode: RECORD before the stream is set up, as an iPhone does")
     ap.add_argument("--pause", action="store_true", help="pause for 3 s halfway through")
     a = ap.parse_args()
     stop = threading.Event()
@@ -467,6 +474,8 @@ def main():
     event = socket.create_connection((a.host, r["eventPort"]), 5)
     threading.Thread(target=ptp, args=(a.host, stop), daemon=True).start()
     c.plist("SETPEERS", "rtsp://x/1", [me])
+    if a.record_first:
+        c.ask("RECORD", "rtsp://x/1")
     if a.live_first:
         play_live(c, argparse.Namespace(**{**vars(a), "file": a.live_first, "seconds": 4}), threading.Event())
         say("changing to buffered")

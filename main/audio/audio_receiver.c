@@ -24,6 +24,8 @@
 #define DEFAULT_CHANNELS        2
 #define DEFAULT_BITS_PER_SAMPLE 16
 #define DEFAULT_FRAME_SIZE      352
+// More than a sender can be ahead: 512 KB at 64 kbps is 64 s.
+#define MAX_SEND_AHEAD_S 120
 #ifdef CONFIG_SPIRAM
 #define DECRYPT_BUFFER_SIZE 8192
 #else
@@ -310,6 +312,7 @@ esp_err_t audio_receiver_init(void) {
     return ESP_ERR_NO_MEM;
   }
 
+  audio_decoder_block_reserve();
   audio_timing_init(&receiver.timing);
 
   receiver.buffered_listen_socket = -1;
@@ -380,6 +383,26 @@ void audio_receiver_set_encryption(const audio_encrypt_t *encrypt) {
   }
 }
 
+// After a flush, an app may first send a leftover of the old position and only
+// then the new one (Pandora does). The leftover would fill a small timeline
+// for good, since its time never comes. A break in the RTP sequence before the
+// anchor shows that what was kept so far is the leftover.
+void audio_receiver_drop_leftover(uint32_t timestamp) {
+  if (!receiver.seek_backlog_ended || !receiver.arm_gate_on_next_anchor) {
+    return;
+  }
+  const int32_t frame = (int32_t)receiver.engine_v2.timeline.frame_samples;
+  const int32_t step = (int32_t)(timestamp - receiver.stats.last_timestamp);
+  if (step >= -frame && step <= 3 * frame) {
+    return;
+  }
+  ESP_LOGI(TAG, "Dropped a leftover of the old position (step %" PRId32 ")",
+           step);
+  audio_receiver_reset_engine_v2();
+  // An anchor that arrived meanwhile still counts.
+  receiver.engine_v2_anchor_pending = receiver.timing.anchor_valid;
+}
+
 void audio_receiver_set_playout_latency_samples(uint32_t latency_samples) {
   audio_timing_set_playout_latency(&receiver.timing, latency_samples);
 }
@@ -434,9 +457,16 @@ void audio_receiver_set_anchor_time(uint64_t clock_id, uint64_t network_time_ns,
     // on. It is measured from the newest frame read instead.
     uint32_t above_from = rtp_time;
     const uint32_t last_read = receiver.stats.last_timestamp;
-    if (receiver.engine_v2_ready && receiver.seek_backlog_ended &&
-        (int32_t)(last_read - rtp_time) > 0) {
-      above_from = last_read;
+    if (receiver.engine_v2_ready && receiver.seek_backlog_ended) {
+      const int32_t ahead = (int32_t)(last_read - rtp_time);
+      const int32_t limit = MAX_SEND_AHEAD_S * sample_rate;
+      if (ahead > limit || ahead < -limit) {
+        // The reader is still on the old position: see
+        // audio_receiver_drop_leftover().
+        audio_receiver_reset_engine_v2();
+      } else if (ahead > 0) {
+        above_from = last_read;
+      }
     }
     receiver.seek_backlog_valid = false;
     receiver.seek_backlog_ended = false;

@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 
 #include "audio_decode_worker.h"
+#include "audio_decoder.h"
 #include "pcm_pack.h"
 
 static const char *TAG = "audio_timeline";
@@ -63,6 +64,7 @@ static void packed_free(struct audio_timeline_packed *p) {
   }
   free(p);
   audio_decode_ring_return();
+  audio_decoder_block_return();
 }
 
 static void packed_borrow(struct audio_timeline_packed *p, void *block,
@@ -74,8 +76,8 @@ static void packed_borrow(struct audio_timeline_packed *p, void *block,
   }
 }
 
-/* Room comes from the PCM pool and the ring of a buffered stream, which a
- * realtime one does not use, and then from the heap. */
+/* Room comes from what only a buffered stream uses (its ring, the memory of the
+ * AAC decoder and the PCM pool), and then from the heap. */
 static struct audio_timeline_packed *packed_new(audio_timeline_t *t) {
   size_t ring_bytes = 0U;
   uint8_t *ring = audio_decode_ring_borrow(&ring_bytes);
@@ -85,6 +87,9 @@ static struct audio_timeline_packed *packed_new(audio_timeline_t *t) {
     return NULL;
   }
   packed_borrow(p, ring, ring_bytes);
+  size_t block_bytes = 0U;
+  uint8_t *block = audio_decoder_block_borrow(&block_bytes);
+  packed_borrow(p, block, block_bytes);
   packed_borrow(p, t->pcm_pool, t->pool_pcm_samples * sizeof(int16_t));
   while (p->slabs < SLABS && heap_caps_get_free_size(MALLOC_CAP_8BIT) >
                                  PACKED_HEAP_RESERVE + SLAB_BYTES) {

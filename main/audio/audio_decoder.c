@@ -7,6 +7,7 @@
 
 #include "audio_decoder.h"
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 
 #include "alac_magic_cookie.h"
@@ -17,6 +18,7 @@
 
 #define ADTS_HEADER_LEN       7
 #define MAX_FALLBACK_CHANNELS 2
+#define AAC_RETRY_FRAMES      43 // 1 s
 
 typedef enum {
   AUDIO_DECODER_NONE = 0,
@@ -30,7 +32,8 @@ struct audio_decoder {
   audio_format_t format;
   alac_stereo16_t *alac_stereo16; // NULL when the format does not suit it
   void *alac_decoder;             // opened when the one above cannot decode
-  void *aac_decoder;
+  void *aac_decoder;              // NULL while there is no memory for it
+  int aac_retry_in;               // frames until the next attempt to open it
   uint8_t alac_magic_cookie[ALAC_MAGIC_COOKIE_SIZE];
   uint8_t *aac_frame_buffer;
   size_t aac_frame_buffer_size;
@@ -38,15 +41,54 @@ struct audio_decoder {
 
 static const char *TAG = "audio_dec";
 
-// Reopen the AAC decoder to reset its internal state after a corrupt frame.
-// The codec's state machine can get stuck after certain errors (e.g. error 20)
-// and will continue failing every subsequent frame until it is recreated.
-static void aac_decoder_reset(audio_decoder_t *decoder) {
+#ifndef CONFIG_SPIRAM
+/* The AAC decoder needs 35,460 bytes in one piece, which a heap in use for a
+ * while may not have. So a block is set aside at the start, and freed only at
+ * the moment that the decoder opens. */
+#define AAC_BLOCK_BYTES (36U * 1024U)
+
+static uint8_t *s_aac_block;
+static bool s_aac_block_lent;
+
+void audio_decoder_block_reserve(void) {
+  if (!s_aac_block) {
+    s_aac_block = malloc(AAC_BLOCK_BYTES);
+  }
+}
+
+static void aac_block_release(void) {
+  if (!s_aac_block_lent) {
+    free(s_aac_block);
+    s_aac_block = NULL;
+  }
+}
+
+uint8_t *audio_decoder_block_borrow(size_t *bytes) {
+  if (!s_aac_block || s_aac_block_lent) {
+    return NULL;
+  }
+  s_aac_block_lent = true;
+  *bytes = AAC_BLOCK_BYTES;
+  return s_aac_block;
+}
+
+void audio_decoder_block_return(void) {
+  s_aac_block_lent = false;
+}
+#else
+static void aac_block_release(void) {
+}
+#endif
+
+static void aac_decoder_close(audio_decoder_t *decoder) {
   if (decoder->aac_decoder) {
     esp_aac_dec_close(decoder->aac_decoder);
     decoder->aac_decoder = NULL;
+    audio_decoder_block_reserve();
   }
+}
 
+static void aac_decoder_open(audio_decoder_t *decoder) {
   esp_aac_dec_cfg_t aac_cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
   aac_cfg.sample_rate = decoder->format.sample_rate;
   aac_cfg.channel = decoder->format.channels;
@@ -55,14 +97,25 @@ static void aac_decoder_reset(audio_decoder_t *decoder) {
   aac_cfg.no_adts_header = false;
   aac_cfg.aac_plus_enable = false;
 
+  aac_block_release();
   esp_audio_err_t err =
       esp_aac_dec_open(&aac_cfg, sizeof(aac_cfg), &decoder->aac_decoder);
   if (err != ESP_AUDIO_ERR_OK) {
-    ESP_LOGE(TAG, "AAC decoder reset failed: %d", err);
+    ESP_LOGE(TAG, "Failed to open AAC decoder: %d (%u bytes free, largest %u)",
+             err, (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     decoder->aac_decoder = NULL;
-  } else {
-    ESP_LOGW(TAG, "AAC decoder reset OK");
+    decoder->aac_retry_in = AAC_RETRY_FRAMES;
+    audio_decoder_block_reserve();
   }
+}
+
+// Reopen the AAC decoder to reset its internal state after a corrupt frame.
+// The codec's state machine can get stuck after certain errors (e.g. error 20)
+// and will continue failing every subsequent frame until it is recreated.
+static void aac_decoder_reset(audio_decoder_t *decoder) {
+  aac_decoder_close(decoder);
+  aac_decoder_open(decoder);
 }
 
 static bool codec_is_alac(const char *codec) {
@@ -154,22 +207,7 @@ audio_decoder_t *audio_decoder_create(const audio_decoder_config_t *config) {
     }
   } else if (codec_is_aac(config->format.codec)) {
     decoder->kind = AUDIO_DECODER_AAC;
-
-    esp_aac_dec_cfg_t aac_cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
-    aac_cfg.sample_rate = config->format.sample_rate;
-    aac_cfg.channel = config->format.channels;
-    aac_cfg.bits_per_sample =
-        config->format.bits_per_sample ? config->format.bits_per_sample : 16;
-    aac_cfg.no_adts_header = false;
-    aac_cfg.aac_plus_enable = false;
-
-    esp_audio_err_t err =
-        esp_aac_dec_open(&aac_cfg, sizeof(aac_cfg), &decoder->aac_decoder);
-    if (err != ESP_AUDIO_ERR_OK) {
-      ESP_LOGE(TAG, "Failed to open AAC decoder: %d", err);
-      decoder->aac_decoder = NULL;
-      decoder->kind = AUDIO_DECODER_NONE;
-    }
+    aac_decoder_open(decoder);
   } else if (strcmp(config->format.codec, "L16") == 0 ||
              strcmp(config->format.codec, "PCM") == 0) {
     decoder->kind = AUDIO_DECODER_PCM;
@@ -192,10 +230,7 @@ void audio_decoder_destroy(audio_decoder_t *decoder) {
     decoder->alac_decoder = NULL;
   }
 
-  if (decoder->aac_decoder) {
-    esp_aac_dec_close(decoder->aac_decoder);
-    decoder->aac_decoder = NULL;
-  }
+  aac_decoder_close(decoder);
 
   if (decoder->aac_frame_buffer) {
     free(decoder->aac_frame_buffer);
@@ -286,6 +321,9 @@ int audio_decoder_decode(audio_decoder_t *decoder, const uint8_t *input,
   }
 
   if (decoder->kind == AUDIO_DECODER_AAC) {
+    if (!decoder->aac_decoder && --decoder->aac_retry_in <= 0) {
+      aac_decoder_open(decoder);
+    }
     if (!decoder->aac_decoder) {
       return -1;
     }

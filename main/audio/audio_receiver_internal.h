@@ -163,6 +163,8 @@ typedef struct audio_receiver_state {
   bool paused_rtp_valid;
 } audio_receiver_state_t;
 
+void audio_receiver_drop_leftover(uint32_t timestamp);
+
 // Lightweight RTP gate used by the buffered TCP task before decrypt/decode.
 // Returns false for frames that belong to the pre-seek/old-track backlog.
 bool audio_stream_accept_timestamp(audio_receiver_state_t *state,
