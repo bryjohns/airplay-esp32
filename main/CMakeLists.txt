@@ -60,7 +60,7 @@ if(CONFIG_IDF_TARGET_ESP32C3)
          "led.c" "buttons.c")
     list(APPEND SRC_FILES "main_c3.c" "network/wifi_c3.c" "network/update_c3.c"
          "network/update_online_c3.c"
-         "network/wifi_setup_c3.c" "c3_stubs.c")
+         "network/wifi_setup_c3.c" "network/igmp_v3_c3.c" "c3_stubs.c")
     set(EMBEDDED "network/wifi_setup.html")
     set_source_files_properties("audio/rtp_resend.c" PROPERTIES
         COMPILE_DEFINITIONS "RTP_RESEND_PACKETS_PER_SECOND=160U")
@@ -176,6 +176,11 @@ idf_component_register(
     PRIV_REQUIRES ${DEPS}
     EMBED_TXTFILES ${EMBEDDED}
 )
+
+if(CONFIG_IDF_TARGET_ESP32C3) # network/igmp_v3_c3.c
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=ip4_output_if_opt"
+        "-u __wrap_ip4_output_if_opt")
+endif()
 
 # Enable function wrapping for abort() to intercept panics and mute GPIO
 if(CONFIG_BOARD_SQUEEZEAMP_COMMON)
