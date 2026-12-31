@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "audio_output.h"
 #include "cJSON.h"
 #include "dns_server.h"
 #include "esp_http_server.h"
@@ -144,9 +145,13 @@ static bool save(const char *body) {
   const char *ssid = cJSON_GetStringValue(cJSON_GetObjectItem(form, "ssid"));
   const char *password =
       cJSON_GetStringValue(cJSON_GetObjectItem(form, "password"));
+  const double plays = cJSON_GetNumberValue(cJSON_GetObjectItem(form, "plays"));
   const bool ok = name && ssid && name[0] && strlen(name) <= 63 &&
+                  plays >= AUDIO_CHANNEL_STEREO &&
+                  plays <= AUDIO_CHANNEL_RIGHT &&
                   save_network(ssid, password) &&
-                  settings_set_device_name(name) == ESP_OK;
+                  settings_set_device_name(name) == ESP_OK &&
+                  settings_set_channel_mode((uint8_t)plays) == ESP_OK;
   cJSON_Delete(form);
   return ok;
 }
@@ -196,6 +201,8 @@ void wifi_setup_run(void) {
   char name[65], ssid[33] = "", hotspot[33];
   settings_get_device_name(name, sizeof(name));
   settings_get_wifi_ssid(ssid, sizeof(ssid));
+  uint8_t plays = AUDIO_CHANNEL_STEREO;
+  settings_get_channel_mode(&plays);
   uint8_t mac[6];
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
   snprintf(hotspot, sizeof(hotspot), "Speaker Setup %02X%02X", mac[4], mac[5]);
@@ -204,6 +211,7 @@ void wifi_setup_run(void) {
   s_state = cJSON_CreateObject();
   cJSON_AddStringToObject(s_state, "name", name);
   cJSON_AddStringToObject(s_state, "ssid", ssid);
+  cJSON_AddNumberToObject(s_state, "plays", plays);
   cJSON_AddStringToObject(s_state, "problem", describe(reason));
 
   wifi_start_hotspot(hotspot);

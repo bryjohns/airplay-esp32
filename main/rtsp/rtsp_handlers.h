@@ -99,6 +99,14 @@ int rtsp_dispatch(int socket, rtsp_conn_t *conn, const uint8_t *raw_request,
  */
 void rtsp_get_device_id(char *device_id, size_t len);
 
+/**
+ * Get the pairing identity ("pi"), a UUID that every speaker needs its own of.
+ * Made from the MAC address, so it stays the same across restarts.
+ * @param pairing_id Output buffer
+ */
+#define RTSP_PAIRING_ID_LEN 37 // with the terminator
+void rtsp_get_pairing_id(char pairing_id[RTSP_PAIRING_ID_LEN]);
+
 // Event port task management
 esp_err_t rtsp_start_event_port_task(int listen_socket);
 void rtsp_stop_event_port_task(void);

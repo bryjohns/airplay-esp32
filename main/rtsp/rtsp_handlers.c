@@ -106,6 +106,20 @@ void rtsp_get_device_id(char *device_id, size_t len) {
            mac[2], mac[3], mac[4], mac[5]);
 }
 
+void rtsp_get_pairing_id(char pairing_id[RTSP_PAIRING_ID_LEN]) {
+  uint8_t seed[] = "airplay-esp32 pi ??????"; // the MAC address goes at the end
+  esp_read_mac(seed + sizeof(seed) - 1 - 6, ESP_MAC_WIFI_STA);
+  uint8_t id[crypto_hash_sha256_BYTES];
+  crypto_hash_sha256(id, seed, sizeof(seed) - 1);
+  id[6] = (id[6] & 0x0F) | 0x40; // UUID version 4, as other receivers send
+  id[8] = (id[8] & 0x3F) | 0x80;
+  snprintf(pairing_id, RTSP_PAIRING_ID_LEN,
+           "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+           "%02x%02x%02x%02x%02x%02x",
+           id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7], id[8], id[9],
+           id[10], id[11], id[12], id[13], id[14], id[15]);
+}
+
 static int rtsp_create_udp_socket(uint16_t *port) {
   uint16_t bound_port = 0;
   int sock = socket_utils_bind_udp(0, 0, 0, &bound_port);
@@ -598,7 +612,9 @@ static void handle_get(int socket, rtsp_conn_t *conn, const rtsp_request_t *req,
     char device_id[18];
     char device_name[65];
 
+    char pairing_id[RTSP_PAIRING_ID_LEN];
     rtsp_get_device_id(device_id, sizeof(device_id));
+    rtsp_get_pairing_id(pairing_id);
     settings_get_device_name(device_name, sizeof(device_name));
     const uint8_t *pk = hap_get_public_key();
     uint64_t features = airplay_features();
@@ -609,10 +625,11 @@ static void handle_get(int socket, rtsp_conn_t *conn, const rtsp_request_t *req,
       // Not static: two phones can ask at the same time.
       const size_t body_size = 1024;
       uint8_t *body = malloc(body_size);
-      size_t body_len = body ? bplist_build_info_response(
-                                   body, body_size, device_id, device_name, pk,
-                                   32, features, protocol_version)
-                             : 0;
+      size_t body_len =
+          body ? bplist_build_info_response(body, body_size, device_id,
+                                            pairing_id, device_name, pk, 32,
+                                            features, protocol_version)
+               : 0;
       if (body_len == 0) {
         free(body);
         ESP_LOGE(TAG, "Failed to build binary /info response");
@@ -648,7 +665,7 @@ static void handle_get(int socket, rtsp_conn_t *conn, const rtsp_request_t *req,
     plist_dict_int(&p, "vv", protocol_version);
     plist_dict_int(&p, "statusFlags", 4);
     plist_dict_data(&p, "pk", pk, 32);
-    plist_dict_string(&p, "pi", "00000000-0000-0000-0000-000000000000");
+    plist_dict_string(&p, "pi", pairing_id);
     plist_dict_string(&p, "name", device_name);
 
     // Audio formats array

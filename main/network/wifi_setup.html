@@ -27,6 +27,13 @@ button:disabled { opacity: .5; }
   <label for="name">Speaker name</label>
   <input id="name" maxlength="63" autocomplete="off" required>
   <p class="hint">This is what you will see in the AirPlay list.</p>
+  <label for="plays">This speaker plays</label>
+  <select id="plays" disabled>
+    <option value="0">Left and right (normal)</option>
+    <option value="1">Left side only</option>
+    <option value="2">Right side only</option>
+  </select>
+  <p class="hint">Pick a side only when two of these speakers make a stereo pair.</p>
   <label for="network">Your Wi-Fi</label>
   <select id="network"></select>
   <input id="other" maxlength="32" placeholder="Wi-Fi name" autocapitalize="none" autocorrect="off" aria-label="Wi-Fi name" hidden>
@@ -70,6 +77,8 @@ async function load() {
   const state = saved = await (await fetch("/state")).json();
   networks = state.networks || [];
   $("name").value ||= state.name; // may have been typed already
+  $("plays").value = state.plays;
+  $("plays").disabled = false; // not before, or a choice would be lost
   $("network").replaceChildren(
     ...networks.map((n, i) => new Option(n.ssid + (n.signal < -75 ? " (weak)" : ""), i)),
     new Option("Another network…", "other"));
@@ -105,7 +114,7 @@ $("form").onsubmit = async e => {
   if (password && bytes(password) < 8) return fail("A Wi-Fi password has at least 8 characters.");
   $("save").disabled = true;
   try {
-    const reply = await fetch("/save", { method: "POST", body: JSON.stringify({ name, ssid, password }) });
+    const reply = await fetch("/save", { method: "POST", body: JSON.stringify({ name, ssid, password, plays: Number($("plays").value) }) });
     if (!reply.ok) return fail("The speaker did not accept these details. Check them and try again.");
   } catch {
     return fail("The speaker did not answer. Check that your phone is still on the setup network.");

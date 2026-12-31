@@ -68,8 +68,11 @@ Install the newest firmware over USB. This erases the board:
 2. Name the speaker, choose your Wi-Fi and type its password. Only 2.4 GHz networks work.
 3. About 30 seconds later the speaker is in the AirPlay list.
 
+**Stereo pair:** set one speaker to **Left side only** and another to **Right side only** on that page, then select both
+in the AirPlay list. To change this later, open the page again with the BOOT button, as described below.
+
 If the speaker cannot join, the setup network comes back after about a minute, and the page says why. To change the
-Wi-Fi later, hold the BOOT button for 3 seconds and let go. The setup network has no password, so set speakers up
+settings later, hold the BOOT button for 3 seconds and let go. The setup network has no password, so set speakers up
 where you trust the people nearby.
 
 ## Updates

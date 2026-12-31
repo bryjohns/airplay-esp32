@@ -31,6 +31,7 @@ IMAGES = {
     0xD000: "ota_data_initial.bin",
     0x10000: "airplay2-receiver.bin",
 }
+PLAYS = ["both", "left", "right"]  # in the order of audio_channel_mode_t
 # Codes from esp_wifi_types_generic.h
 REASONS = {
     201: "cannot find that Wi-Fi name (the C3 only sees 2.4 GHz networks)",
@@ -65,13 +66,14 @@ def check_details(name, ssid, password):
         sys.exit("A Wi-Fi password is 8 to 63 characters long.")
 
 
-def make_settings(folder, name, ssid, password, key):
+def make_settings(folder, name, ssid, password, plays, key):
     """Build the settings partition the firmware reads at boot."""
     rows = [
         ("key", "type", "encoding", "value"),
         ("airplay", "namespace", "", ""),
         ("device_name", "data", "string", name),
         ("update_key", "data", "hex2bin", key.hex()),
+        ("chan_mode", "data", "u8", PLAYS.index(plays)),
     ]
     if ssid:
         rows.append(("wifi_ssid", "data", "string", ssid))
@@ -173,6 +175,7 @@ def main():
     ap.add_argument("--name", help="speaker name shown on your phone, different for each speaker")
     ap.add_argument("--ssid", help="Wi-Fi name (2.4 GHz)")
     ap.add_argument("--password-file", type=Path)
+    ap.add_argument("--plays", choices=PLAYS, default="both", help="one side only, for a stereo pair")
     ap.add_argument("--phone-setup", action="store_true", help="leave the Wi-Fi to be chosen on a phone")
     ap.add_argument("--firmware-only", action="store_true")
     ap.add_argument("--firmware", type=Path, default=HERE / "firmware", help=argparse.SUPPRESS)
@@ -198,7 +201,7 @@ def main():
             check_details(name, ssid, password)
             if not KEY_FILE.exists():
                 KEY_FILE.write_text(secrets.token_hex(32))
-            files[NVS_OFFSET] = make_settings(folder, name, ssid, password, update_key())
+            files[NVS_OFFSET] = make_settings(folder, name, ssid, password, a.plays, update_key())
         print(f"Installing on {port}", flush=True)
         flash(port, files)
     print("Starting the speaker", flush=True)

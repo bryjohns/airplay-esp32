@@ -23,8 +23,9 @@ static unsigned int hex_digit(char ch) {
 
 static size_t build_info(uint8_t *out, size_t capacity, const char *name) {
   const uint8_t key[32] = {0};
-  return bplist_build_info_response(out, capacity, "12:34:56:78:9A:BC", name,
-                                    key, sizeof(key), 0x1e5a7ffff7ULL, 1);
+  return bplist_build_info_response(out, capacity, "12:34:56:78:9A:BC",
+                                    "0a1b2c3d-4e5f-8071-8293-a4b5c6d7e8f9",
+                                    name, key, sizeof(key), 0x1e5a7ffff7ULL, 1);
 }
 
 static void print_string(const char *str, void *ctx) {

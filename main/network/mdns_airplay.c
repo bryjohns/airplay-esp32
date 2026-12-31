@@ -56,6 +56,7 @@ static const char *TAG = "mdns_airplay";
 void mdns_airplay_init(void) {
   char mac_str[18];
   char device_id[18];
+  char pairing_id[RTSP_PAIRING_ID_LEN];
   char features_str[32];
   char service_name[80];
   char pk_str[65]; // 32 bytes = 64 hex chars + null
@@ -71,6 +72,7 @@ void mdns_airplay_init(void) {
   // Get MAC address
   wifi_get_mac_str(mac_str, sizeof(mac_str));
   strncpy(device_id, mac_str, sizeof(device_id));
+  rtsp_get_pairing_id(pairing_id);
 
   // Get real Ed25519 public key from HAP module
   const uint8_t *pk = hap_get_public_key();
@@ -116,7 +118,7 @@ void mdns_airplay_init(void) {
         {"flags", AIRPLAY_FLAGS},
         {"model", AIRPLAY_MODEL},
         {"pk", pk_str},
-        {"pi", "00000000-0000-0000-0000-000000000000"}, // Pairing identity UUID
+        {"pi", pairing_id},
         {"srcvers", AIRPLAY_SOURCE_VERSION},
         {"vv", AIRPLAY_PROTOCOL_VERSION},
         {"acl", "0"},

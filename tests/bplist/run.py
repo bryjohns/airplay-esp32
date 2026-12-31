@@ -57,6 +57,7 @@ with tempfile.TemporaryDirectory(prefix="bplist-tests-") as temporary:
         decoded = plistlib.loads(result.stdout)
         assert decoded["name"] == name, (name, decoded["name"])
         assert decoded["deviceid"] == "12:34:56:78:9A:BC"
+        assert decoded["pi"] == "0a1b2c3d-4e5f-8071-8293-a4b5c6d7e8f9"
     for encoded in INVALID_NAMES:
         result = subprocess.run(
             [str(build / "test"), encoded], capture_output=True,
