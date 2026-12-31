@@ -606,11 +606,15 @@ static void handle_get(int socket, rtsp_conn_t *conn, const rtsp_request_t *req,
     int64_t protocol_version = settings_airplay_v1() ? 1 : 2;
 
     if (request_uses_rtsp(req)) {
-      static uint8_t body[1024];
-      size_t body_len =
-          bplist_build_info_response(body, sizeof(body), device_id, device_name,
-                                     pk, 32, features, protocol_version);
+      // Not static: two phones can ask at the same time.
+      const size_t body_size = 1024;
+      uint8_t *body = malloc(body_size);
+      size_t body_len = body ? bplist_build_info_response(
+                                   body, body_size, device_id, device_name, pk,
+                                   32, features, protocol_version)
+                             : 0;
       if (body_len == 0) {
+        free(body);
         ESP_LOGE(TAG, "Failed to build binary /info response");
         rtsp_send_response(socket, conn, 500, "Internal Error", req->cseq, NULL,
                            NULL, 0);
@@ -619,13 +623,20 @@ static void handle_get(int socket, rtsp_conn_t *conn, const rtsp_request_t *req,
       rtsp_send_response(socket, conn, 200, "OK", req->cseq,
                          "Content-Type: application/x-apple-binary-plist\r\n",
                          (const char *)body, body_len);
+      free(body);
       return;
     }
 
-    static char body[4096];
+    const size_t body_size = 4096;
+    char *body = malloc(body_size);
+    if (!body) {
+      rtsp_send_http_response(socket, conn, 500, "Internal Error", "text/plain",
+                              "", 0);
+      return;
+    }
     plist_t p;
 
-    plist_init(&p, body, sizeof(body));
+    plist_init(&p, body, body_size);
     plist_begin(&p);
     plist_dict_begin(&p);
 
@@ -676,6 +687,7 @@ static void handle_get(int socket, rtsp_conn_t *conn, const rtsp_request_t *req,
 
     rtsp_send_http_response(socket, conn, 200, "OK", "text/x-apple-plist+xml",
                             body, body_len);
+    free(body);
   } else {
     ESP_LOGW(TAG, "Unknown GET path: %s", req->path);
     if (request_uses_rtsp(req)) {

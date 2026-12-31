@@ -83,6 +83,7 @@ static struct audio_timeline_packed *packed_new(audio_timeline_t *t) {
   uint8_t *ring = audio_decode_ring_borrow(&ring_bytes);
   struct audio_timeline_packed *p = calloc(1, sizeof(*p));
   if (!p) {
+    ESP_LOGE(TAG, "not enough memory for a realtime stream");
     audio_decode_ring_return();
     return NULL;
   }

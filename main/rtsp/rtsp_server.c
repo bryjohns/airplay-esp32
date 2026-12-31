@@ -57,6 +57,7 @@ static const char *TAG = "rtsp_server";
 
 #define SLOT_EXIT_POLL_MS        20
 #define SLOT_EXIT_TIMEOUT        150 // polls, 3 s
+#define PROMOTE_TRIES            50  // polls, 1 s
 #define UNCLAIMED_IDLE_TIMEOUT_S 5   // drop silent / lingering probes
 #define UNCLAIMED_MAX_LIFETIME_S 15  // cap slow or looping probes
 
@@ -215,9 +216,25 @@ static bool request_is_passive(const uint8_t *buf) {
   return strncmp(req, "GET /info", 9) == 0 && (req[9] == ' ' || req[9] == '?');
 }
 
+// Undo a claim before any request ran, so that this connection cleans up only
+// after itself. An old client that is still going then has nobody to leave the
+// global state to.
+static void unclaim_session(client_slot_t *slot) {
+  int old_idx = 1 - (int)(slot - clients);
+  xSemaphoreTake(s_slot_mutex, portMAX_DELAY);
+  slot->claimed = false;
+  s_promoting = false;
+  if (clients[old_idx].task != NULL) {
+    clients[old_idx].is_old = false;
+    current_slot = old_idx;
+  }
+  xSemaphoreGive(s_slot_mutex);
+}
+
 // Called on the first non-passive request of a connection: this connection
 // now owns the session, so the previous one is told to stop. Returns false if
-// this connection is itself being stopped and must not take over.
+// this connection must not take over: it is itself being stopped, or it needs
+// the slot of a previous one that does not go.
 static bool claim_session(client_slot_t *slot) {
   if (slot->claimed) {
     return true;
@@ -247,9 +264,19 @@ static bool claim_session(client_slot_t *slot) {
   int timeout = SLOT_EXIT_TIMEOUT;
   while (clients[old_idx].is_old && clients[old_idx].task != NULL) {
     if (timeout-- == 0) {
-      ESP_LOGW(TAG, "Slot %d still cleaning up, continuing", old_idx);
+      ESP_LOGW(TAG, "Slot %d still cleaning up", old_idx);
+      if (slot->is_probe) {
+        unclaim_session(slot);
+        return false;
+      }
       break;
     }
+    vTaskDelay(pdMS_TO_TICKS(SLOT_EXIT_POLL_MS));
+  }
+  // Looking for an update takes the memory that a stream needs. It gives up
+  // once somebody is connected.
+  for (int i = 0;
+       i < SLOT_EXIT_TIMEOUT && update_c3_active() && !slot->should_stop; i++) {
     vTaskDelay(pdMS_TO_TICKS(SLOT_EXIT_POLL_MS));
   }
   return true;
@@ -282,9 +309,15 @@ static bool promote_probe_slot(client_slot_t *slot, uint8_t *buffer,
   dst->handoff_cap = buf_capacity;
   dst->task = NULL;
 
-  BaseType_t task_ret =
-      xTaskCreate(client_task, "rtsp_client", CLIENT_STACK_SIZE,
-                  (void *)(intptr_t)dst_idx, 5, &dst->task);
+  // The idle task may still have to free the stack of the old client.
+  BaseType_t task_ret = pdFAIL;
+  for (int i = 0; i < PROMOTE_TRIES && task_ret != pdPASS; i++) {
+    if (i > 0) {
+      vTaskDelay(pdMS_TO_TICKS(SLOT_EXIT_POLL_MS));
+    }
+    task_ret = xTaskCreate(client_task, "rtsp_client", CLIENT_STACK_SIZE,
+                           (void *)(intptr_t)dst_idx, 5, &dst->task);
+  }
   if (task_ret != pdPASS) {
     ESP_LOGE(TAG, "Failed to promote probe to full client task");
     dst->socket = -1;

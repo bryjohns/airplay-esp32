@@ -57,7 +57,8 @@ static esp_http_client_handle_t get(const char *url) {
       .buffer_size_tx = HTTP_BUFFER,
   };
   esp_http_client_handle_t client = esp_http_client_init(&config);
-  for (int i = 0; client && i <= MAX_REDIRECTS; i++) {
+  // A phone that connects needs this memory, and comes first.
+  for (int i = 0; client && i <= MAX_REDIRECTS && !rtsp_server_busy(); i++) {
     if (esp_http_client_open(client, 0) != ESP_OK ||
         esp_http_client_fetch_headers(client) < 0) {
       break;

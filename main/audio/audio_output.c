@@ -428,7 +428,7 @@ static void playback_task(void *arg) {
   const bool can_resample = OUTPUT_RATE != 44100;
   int16_t *resample_buf =
       can_resample ? malloc(MAX_RESAMPLE_FRAMES * 2 * sizeof(int16_t)) : NULL;
-  uint8_t *stage_buf = malloc(DESC_BYTES);
+  void *stage_buf = malloc(DESC_BYTES);
   out_bufs_t out;
   const bool out_ok = out_bufs_alloc(&out, MAX_RESAMPLE_FRAMES);
   if (!pcm || (can_resample && !resample_buf) || !stage_buf || !out_ok) {

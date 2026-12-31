@@ -14,7 +14,7 @@
 /** Start the rollback clock if this is the first boot of a new version. */
 void update_c3_boot_check(void);
 
-/** Whether an update is being installed. */
+/** Whether an update is being looked for or installed. */
 bool update_c3_active(void);
 
 /** Only one update may run: false if there is one already. */
@@ -44,6 +44,9 @@ bool update_c3_wait(int rtsp_socket, bool (*end_session)(void));
 
 #else
 
+static inline bool update_c3_active(void) {
+  return false;
+}
 static inline void update_c3_open(void) {
 }
 static inline bool update_c3_wait(int rtsp_socket, bool (*end_session)(void)) {
