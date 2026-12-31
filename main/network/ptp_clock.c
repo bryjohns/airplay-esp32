@@ -145,6 +145,7 @@ static struct {
   // A master followed by handover has its own timeline; its offsets are
   // reported less this, in the timeline of the master the anchor named.
   int64_t rebase_ns;
+  uint64_t timeline_clock_id;            // that master
   int64_t measured_ns[HANDOVER_SAMPLES]; // samples off the anchor's timeline
   uint64_t handover_clock_id;   // nonzero while the new master is measured
   uint32_t expected_last_rx_ms; // last SYNC/FOLLOW_UP from expected_clock_id
@@ -452,10 +453,13 @@ static void finish_measurement(uint64_t src_clock_id, ptp_update_log_t *log) {
 static void accept_sample(int64_t offset_ns, uint64_t src_clock_id,
                           uint32_t sync_received_ms, ptp_update_log_t *log) {
   int64_t jump = offset_ns - ptp.rebase_ns - ptp.filtered_offset_ns;
+  // With no master named, samples come from every master on the network, and
+  // the distance between two of them is not a jump.
+  bool named = ptp.expected_clock_id != 0 && !ptp.session_ended;
   bool off_timeline = ptp.sample_count > 0 &&
                       ptp.previous_offset_time_ms != 0 &&
                       (jump > TIMELINE_STEP_NS || jump < -TIMELINE_STEP_NS);
-  if (ptp.handover_clock_id == 0 && off_timeline && ptp.locked) {
+  if (ptp.handover_clock_id == 0 && off_timeline && ptp.locked && named) {
     ptp.handover_clock_id = src_clock_id;
     ptp.handover_samples = 0;
     ptp.measure_seen = 0;
@@ -492,8 +496,8 @@ static void accept_sample(int64_t offset_ns, uint64_t src_clock_id,
 // by SETPEERS qualifies, so an Apple TV or HomePod playing elsewhere on the
 // network never does, and only once the expected master has gone quiet.
 static bool may_follow(uint32_t src_ip, uint32_t now_ms) {
-  if (ptp.handover_clock_id != 0 || ptp.session_ended ||
-      ptp.sample_count == 0 || src_ip == 0 ||
+  // A peer that went quiet while it was measured is replaced like any other.
+  if (ptp.session_ended || ptp.sample_count == 0 || src_ip == 0 ||
       (now_ms - ptp.expected_last_rx_ms) < HANDOVER_SILENT_MS) {
     return false;
   }
@@ -872,6 +876,7 @@ static void clear_clock_state(void) {
   ptp.sample_clock_id = 0;
   ptp.consecutive_outliers = 0;
   ptp.rebase_ns = 0;
+  ptp.timeline_clock_id = 0;
   ptp.handover_clock_id = 0;
   ptp.handover_samples = 0;
   ptp.expected_last_rx_ms = 0;
@@ -989,18 +994,35 @@ int64_t ptp_clock_get_offset_ns(void) {
   return offset;
 }
 
+// Caller holds ptp_state_mux.  Whether an anchor naming clock_id fits the lock
+// as it is.
+static bool anchor_fits(uint64_t clock_id, uint32_t now_ms) {
+  if (ptp.session_ended) {
+    return false;
+  }
+  if (clock_id == ptp.expected_clock_id) {
+    // An anchor naming a master still being measured after a handover, or not
+    // measured successfully, is in that master's own timeline, which the
+    // rebase has not yet been found for: start over on it.
+    return ptp.handover_clock_id == 0 &&
+           (ptp.sample_count == 0 || ptp.sample_clock_id == clock_id);
+  }
+  // A live stream's anchors, one a second, can go on naming the master from
+  // before a handover.  Offsets are still in its timeline, and it has gone
+  // silent, so changing back to it would lose the lock for good.
+  return clock_id != 0 && clock_id == ptp.timeline_clock_id && ptp.locked &&
+         (now_ms - ptp.expected_last_rx_ms) < SESSION_KEEP_MS;
+}
+
 void ptp_clock_set_master_clock_id(uint64_t clock_id) {
   portENTER_CRITICAL(&ptp_state_mux);
-  // An anchor naming a master still being measured after a handover is in
-  // that master's own timeline, which the rebase has not yet been found for:
-  // start over on it.
-  if (clock_id == ptp.expected_clock_id && !ptp.session_ended &&
-      ptp.handover_clock_id == 0) {
+  const uint32_t now_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
+  if (anchor_fits(clock_id, now_ms)) {
     portEXIT_CRITICAL(&ptp_state_mux);
     return;
   }
   ptp.session_ended = false;
-  ptp.expected_last_rx_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
+  ptp.expected_last_rx_ms = now_ms;
 
   // A session naming the master every current sample came from -- the next
   // track from the same phone -- keeps the lock. Re-acquiring it takes
@@ -1023,6 +1045,9 @@ void ptp_clock_set_master_clock_id(uint64_t clock_id) {
     ptp.rebase_ns = 0;
     ptp.handover_clock_id = 0;
     ptp.handover_samples = 0;
+  }
+  if (ptp.rebase_ns == 0) {
+    ptp.timeline_clock_id = clock_id;
   }
   portEXIT_CRITICAL(&ptp_state_mux);
 

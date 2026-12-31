@@ -203,7 +203,8 @@ class Live:
 
     EARLY, LATENCY = 77175, 11025  # frames; measured from an iPhone 14 Pro Max
 
-    def __init__(self, c, host, packets, loss, freeze, stall, stop):
+    def __init__(self, c, a, packets, stop):
+        self.a, host, freeze, stall, loss = a, a.host, a.freeze, a.stall, a.loss / 100
         self.data = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.ctrl = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.ctrl.bind(("", 0))
@@ -281,9 +282,10 @@ class Live:
                 last = time.monotonic()
                 ns = now_ptp()
                 f = self.frame_now() & 0xFFFFFFFF
+                clock, shift = self.a.anchor
                 if not self.frozen:
                     self.ctrl.sendto(
-                        struct.pack(">BBHIQIQ", 0x80, 0xD7, 7, f, ns, (f + self.EARLY) & 0xFFFFFFFF, CLOCK),
+                        struct.pack(">BBHIQIQ", 0x80, 0xD7, 7, f, ns + shift * 10**9, (f + self.EARLY) & 0xFFFFFFFF, clock),
                         self.to_ctrl,
                     )
             while 44100 + self.k * 352 <= self.frame_now() + self.EARLY:
@@ -313,8 +315,15 @@ class Live:
                             )
 
 
+def hand_over(c, a):
+    """Move PTP to another master. Both send from this PC."""
+    c.plist("SETPEERS", "rtsp://x/1", [c.sock.getsockname()[0]])
+    a.master = (CLOCK + 1 if a.handover == "peer" else CLOCK, 31 * 60)
+    say(f"PTP handover: {a.master[0]:016x}, +31 min")
+
+
 def play_live(c, a, stop):
-    live = Live(c, a.host, alac_packets_of(a.file), a.loss / 100, a.freeze, a.stall, stop)
+    live = Live(c, a, alac_packets_of(a.file), stop)
     c.ask("RECORD", "rtsp://x/1")
     c.ask("SET_PARAMETER", "rtsp://x/1", f"volume: {a.volume:.6f}\r\n".encode(), "text/parameters")
     say(f"live stream open, port {live.to[1]}")
@@ -325,6 +334,14 @@ def play_live(c, a, stop):
         tick += 1
         if tick % 20 == 0:
             c.ask("POST", "/feedback")
+        left = end - time.monotonic()
+        if a.handover and not a.master[1] and left < a.seconds * 2 / 3:
+            hand_over(c, a)
+            if a.handover == "jump":
+                a.anchor = a.master
+        if a.handover and a.anchor != a.master and left < a.seconds / 3:
+            a.anchor = a.master
+            say("anchors now name the new master")
         if tick % 100 == 0:
             say(
                 f"playing {tick / 10 - 2:5.1f} s, sent {live.sent}, lost {live.lost}, resend requests {live.requests} for {live.asked}"
@@ -421,10 +438,7 @@ def play_buffered(c, a, stop):
                 f"playing {at:5.1f} s, sent ahead {lead['now'] - at:5.2f} s, lowest {lead['min']:5.2f} s, reply {c.ms:.0f} ms"
             )
         if a.handover and not a.master[1] and at > a.seconds / 3:
-            # Both masters send from this PC. No new anchor until pause/play.
-            c.plist("SETPEERS", "rtsp://x/1", [c.sock.getsockname()[0]])
-            a.master = (CLOCK + 1 if a.handover == "peer" else CLOCK, 31 * 60)
-            say(f"PTP handover at {at:.1f} s: {a.master[0]:016x}, +31 min")
+            hand_over(c, a)  # no new anchor until pause/play
         if a.pause and not paused and at > a.seconds / 2:
             paused, rtp = True, 44100 + int(at * 44100)
             c.plist("SETRATEANCHORTIME", "rtsp://x/1", {"rate": 0})
@@ -456,14 +470,12 @@ def main():
     ap.add_argument("--record-first", action="store_true", help="buffered mode: RECORD before the stream is set up, as an iPhone does")
     ap.add_argument("--pause", action="store_true", help="pause for 3 s halfway through")
     ap.add_argument("--handover", choices=("peer", "jump"),
-                    help="buffered mode: move PTP ahead 31 min under a new (peer) or the same (jump) clock ID")
+                    help="move PTP ahead 31 min under a new (peer) or the same (jump) clock ID")
     a = ap.parse_args()
-    a.master = (CLOCK, 0)
+    a.master = a.anchor = (CLOCK, 0)
     stop = threading.Event()
     live = a.file.endswith(".alac")
 
-    if a.handover and live:
-        ap.error("--handover needs a buffered AAC file")
     c = Rtsp(a.host)
     info = plistlib.loads(c.ask("GET", "/info"))
     say(f"speaker: {info.get('name')} {info.get('model')}")

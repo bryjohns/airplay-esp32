@@ -14,6 +14,7 @@
 
 #define MASTER_A      0x5c3e1b15cc4d0008ULL
 #define MASTER_B      0x0011223344556677ULL
+#define MASTER_C      0x0022446688aaccffULL
 #define TRUE_OFFSET   146894076359526LL /* ns, as seen from an iPhone */
 #define MS            1000000LL
 #define SYNC_INTERVAL 125 /* ms, 8 Hz */
@@ -659,6 +660,76 @@ static void test_grandmaster_handover(void) {
   CHECK(ptp_clock_is_locked() &&
             llabs(error_ms(TRUE_OFFSET + B_TIMELINE)) <= 30,
         "did not lock to B directly after starting over");
+
+  /* A live stream repeats its anchor every second, and may go on naming A. */
+  playing_from_a();
+  mock_now_ms += HANDOVER_SILENT_MS;
+  held = true;
+  for (int i = 0; i < 80; i++) {
+    sync_packet(MASTER_B, PEER_IP, TRUE_OFFSET + B_TIMELINE, jitter_ms(i));
+    if (i % 8 == 3) {
+      ptp_clock_set_master_clock_id(MASTER_A);
+    }
+    held = held && ptp_clock_is_locked() &&
+           llabs(error_ms(TRUE_OFFSET)) <= 3 &&
+           ptp_clock_anchor_rebase_ns(MASTER_A) == 0;
+  }
+  CHECK(held && ptp_clock_get_master_clock_id() == MASTER_B,
+        "anchors naming A undid the handover");
+  /* Until the followed peer leaves as well. */
+  mock_now_ms += SESSION_KEEP_MS;
+  ptp_clock_set_master_clock_id(MASTER_A);
+  for (int i = 0; i < 20; i++) {
+    sync_packet(MASTER_A, 0x0a01a8c0u, TRUE_OFFSET, jitter_ms(i));
+  }
+  CHECK(ptp_clock_is_locked() && llabs(error_ms(TRUE_OFFSET)) <= 30,
+        "did not go back to A after the peer left");
+
+  /* A peer that takes over only for a moment does not shut out the next. */
+  playing_from_a();
+  uint32_t three[] = {0x0a01a8c0u, PEER_IP, STRANGER};
+  ptp_clock_set_peers(three, 3);
+  mock_now_ms += HANDOVER_SILENT_MS;
+  for (int i = 0; i < 3; i++) {
+    sync_packet(MASTER_B, PEER_IP, TRUE_OFFSET + B_TIMELINE, 0);
+  }
+  mock_now_ms += HANDOVER_SILENT_MS;
+  held = true;
+  for (int i = 0; i < 80; i++) {
+    sync_packet(MASTER_C, STRANGER, TRUE_OFFSET - B_TIMELINE, jitter_ms(i));
+    held = held && ptp_clock_is_locked();
+  }
+  CHECK(held && ptp_clock_get_master_clock_id() == MASTER_C &&
+            llabs(ptp_clock_anchor_rebase_ns(MASTER_C) + B_TIMELINE) < 3 * MS,
+        "second handover: held=%d", held);
+
+  /* An anchor naming B after a measurement of B that failed starts over. */
+  playing_from_a();
+  mock_now_ms += HANDOVER_SILENT_MS;
+  for (int i = 0; i < HANDOVER_SAMPLES; i++) {
+    sync_packet(MASTER_B, PEER_IP, TRUE_OFFSET + B_TIMELINE, i * 100);
+  }
+  CHECK(ptp.handover_clock_id == 0 && ptp.rebase_ns == 0,
+        "scattered samples were taken for a measurement");
+  ptp_clock_set_master_clock_id(MASTER_B);
+  for (int i = 0; i < 20; i++) {
+    sync_packet(MASTER_B, PEER_IP, TRUE_OFFSET + B_TIMELINE, jitter_ms(i));
+  }
+  CHECK(ptp_clock_is_locked() && ptp_clock_anchor_rebase_ns(MASTER_B) == 0 &&
+            llabs(error_ms(TRUE_OFFSET + B_TIMELINE)) <= 30,
+        "anchor after a failed measurement left in the wrong timeline");
+
+  /* Between sessions two masters are not one that jumps. */
+  reset();
+  for (int i = 0; i < 40; i++) {
+    sync_packet(MASTER_A, 0x0a01a8c0u, TRUE_OFFSET, jitter_ms(i));
+  }
+  for (int i = 0; i < 40; i++) {
+    sync_packet(i % 2 ? MASTER_A : MASTER_B, i % 2 ? 0x0a01a8c0u : PEER_IP,
+                TRUE_OFFSET + (i % 2 ? 0 : B_TIMELINE), jitter_ms(i));
+  }
+  CHECK(ptp.rebase_ns == 0 && ptp.sample_clock_id == PTP_CLOCK_ID_MIXED,
+        "rebased between two masters with none named");
 
   /* The connection's end forgets the group. */
   ptp_clock_clear();
