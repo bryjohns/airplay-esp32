@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
 #include "freertos/semphr.h"
+#include "sdkconfig.h"
 
 #define AUDIO_V2_MAX_CHANNELS 2
 /* I2S render quantum. This is not a storage-block size. */
@@ -26,7 +27,13 @@
  * gets the same seconds of depth out of the same pool (558 x 352).  It needs
  * them: latencyMin places playout 250 ms after the anchor, but the sender runs
  * ~2 s ahead of that, so a 192-slot ALAC ring overflows continuously. */
+#ifdef CONFIG_SPIRAM
 #define AUDIO_V2_TIMELINE_BLOCKS 192
+#define AUDIO_TIMELINE_PACKED    0
+#else
+#define AUDIO_V2_TIMELINE_BLOCKS 4 // 93 ms
+#define AUDIO_TIMELINE_PACKED 1 // realtime blocks are held packed: pcm_pack.h
+#endif
 
 /* Slot metadata, kept separate from the PCM payload.
  *
@@ -74,6 +81,9 @@ typedef struct {
    * lengths and neither may be assumed to be a power of two. */
   uint32_t frame_samples;
   uint32_t slot_pcm_samples;
+
+  struct audio_timeline_packed *packed; // NULL while the pool holds plain PCM
+  bool hurry;
 
   /* Fixed at init.  `capacity` is pool_pcm_samples / slot_pcm_samples, and
    * `desc` is sized for the smallest frame the pool can be re-cut into. */
@@ -163,6 +173,11 @@ bool audio_timeline_reserve(audio_timeline_t *timeline, uint32_t epoch,
                             uint32_t rtp_start,
                             audio_timeline_reservation_t *reservation,
                             int16_t **pcm_out);
+/* Call between filling the block and commit(), outside every lock. */
+void audio_timeline_store(audio_timeline_t *timeline,
+                          const audio_timeline_reservation_t *reservation);
+/* While set, packing is quick and noisier, to catch up after a dropout. */
+void audio_timeline_set_hurry(audio_timeline_t *timeline, bool hurry);
 bool audio_timeline_commit(audio_timeline_t *timeline,
                            audio_timeline_reservation_t *reservation);
 void audio_timeline_cancel(audio_timeline_t *timeline,

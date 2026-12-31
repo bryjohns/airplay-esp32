@@ -18,8 +18,14 @@
 #include "audio_crypto.h"
 #include "network/socket_utils.h"
 
+#ifdef CONFIG_SPIRAM
 #define BUFFERED_AUDIO_PACKET_SIZE 8192
-#define AUDIO_BUFFERED_STACK_SIZE  4096
+#define BUFFERED_WAIT_FOR_ROOM     false
+#else
+#define BUFFERED_AUDIO_PACKET_SIZE 2048
+#define BUFFERED_WAIT_FOR_ROOM     true // TCP then holds the sender back
+#endif
+#define AUDIO_BUFFERED_STACK_SIZE 4096
 // Bounded hand-off to the decode worker.  Long enough to ride out a decode
 // hiccup, short enough that a wedged decoder cannot block stream teardown.
 #define BUFFERED_ENQUEUE_TIMEOUT_MS 200U
@@ -194,8 +200,12 @@ static void buffered_audio_task(void *pvParameters) {
           .prime_mute = audio_stream_aac_prime_mute_wanted(state),
       };
 
-      const audio_decode_enqueue_result_t enq = audio_decode_worker_enqueue(
-          state->decode_worker, &encoded, BUFFERED_ENQUEUE_TIMEOUT_MS);
+      audio_decode_enqueue_result_t enq;
+      do {
+        enq = audio_decode_worker_enqueue(state->decode_worker, &encoded,
+                                          BUFFERED_ENQUEUE_TIMEOUT_MS);
+      } while (BUFFERED_WAIT_FOR_ROOM && enq == AUDIO_DECODE_ENQUEUE_RETRY &&
+               stream->running);
       if (enq == AUDIO_DECODE_ENQUEUE_OK) {
         (void)__atomic_add_fetch(&state->engine_v2.diag_enqueue_ok, 1U,
                                  __ATOMIC_RELAXED);

@@ -10,9 +10,10 @@
 #define RETRY_TICKS \
   ((RTP_RESEND_RETRY_MS + (1U << TICK_SHIFT) - 1U) >> TICK_SHIFT)
 // The longest packet believed when learning rtp_step.
-#define MAX_RTP_STEP    8192U
-#define BUDGET_MS       250U
-#define BUDGET_REQUESTS (RTP_RESEND_REQUESTS_PER_SECOND / (1000U / BUDGET_MS))
+#define MAX_RTP_STEP     8192U
+#define BUDGET_MS        250U
+#define PACKET_WINDOW_MS 31U
+#define BUDGET_REQUESTS  (RTP_RESEND_REQUESTS_PER_SECOND / (1000U / BUDGET_MS))
 
 _Static_assert((RTP_RESEND_WINDOW & WINDOW_MASK) == 0U,
                "RTP_RESEND_WINDOW must be a power of two");
@@ -139,6 +140,15 @@ size_t rtp_resend_collect(rtp_resend_t *r, uint32_t now_ms, bool cursor_valid,
     r->silent = false;
     r->unanswered = RTP_RESEND_SILENT_REQUESTS - RTP_RESEND_PROBE_REQUESTS;
   }
+  uint32_t packets = UINT32_MAX;
+  if (RTP_RESEND_PACKETS_PER_SECOND != 0U) {
+    if (now_ms / PACKET_WINDOW_MS != r->packet_window) {
+      r->packet_window = now_ms / PACKET_WINDOW_MS;
+      r->packets_used = 0;
+    }
+    packets = RTP_RESEND_PACKETS_PER_SECOND / (1000U / PACKET_WINDOW_MS);
+    packets -= r->packets_used < packets ? r->packets_used : packets;
+  }
   size_t allowed = 0;
   if (!r->silent && r->budget_used < BUDGET_REQUESTS) {
     allowed = BUDGET_REQUESTS - r->budget_used;
@@ -181,6 +191,9 @@ size_t rtp_resend_collect(rtp_resend_t *r, uint32_t now_ms, bool cursor_valid,
       continue;
     }
 
+    if (packets == 0U) {
+      continue;
+    }
     if (extending) {
       ranges[n - 1].count++;
     } else if (n < allowed) {
@@ -191,6 +204,8 @@ size_t rtp_resend_collect(rtp_resend_t *r, uint32_t now_ms, bool cursor_valid,
     } else {
       continue;
     }
+    packets--;
+    r->packets_used++;
     bit_set(r->asked, seq);
     r->asked_tick[i] = tick;
     r->counts.asked++;

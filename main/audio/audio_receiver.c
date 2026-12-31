@@ -24,7 +24,11 @@
 #define DEFAULT_CHANNELS        2
 #define DEFAULT_BITS_PER_SAMPLE 16
 #define DEFAULT_FRAME_SIZE      352
-#define DECRYPT_BUFFER_SIZE     8192
+#ifdef CONFIG_SPIRAM
+#define DECRYPT_BUFFER_SIZE 8192
+#else
+#define DECRYPT_BUFFER_SIZE 2048
+#endif
 
 static const char *TAG = "audio_recv";
 
@@ -140,6 +144,15 @@ static esp_err_t audio_receiver_ensure_engine_v2(audio_stream_type_t type) {
       return err;
     }
     receiver.engine_v2_ready = true;
+  }
+
+  // A packed realtime stream needs the memory a buffered one leaves behind.
+  if (AUDIO_TIMELINE_PACKED && type == AUDIO_STREAM_REALTIME &&
+      receiver.decode_worker) {
+    audio_receiver_stop_buffered_only();
+    audio_receiver_reset_engine_v2();
+    audio_decode_worker_destroy(receiver.decode_worker);
+    receiver.decode_worker = NULL;
   }
 
   const uint32_t frame_samples = engine_v2_frame_samples(type, stream);
@@ -622,7 +635,13 @@ void audio_receiver_reset_timing(void) {
 }
 
 bool audio_receiver_is_playing(void) {
-  return receiver.timing.playing;
+  // timing.playing only means "not paused": it is true with no sender too.
+  return s_session_active && receiver.timing.playing;
+}
+
+void audio_receiver_get_losses(uint32_t *lost_packets, uint32_t *gap_ms) {
+  *lost_packets = audio_stream_realtime_lost();
+  *gap_ms = audio_engine_v2_gap_ms();
 }
 
 void audio_receiver_set_stream_type(audio_stream_type_t type) {
@@ -811,6 +830,12 @@ void audio_receiver_stop(void) {
   receiver.seek_backlog_ended = false;
 
   audio_receiver_flush();
+
+  // Frees what a packed realtime stream took: a firmware update needs it.
+  if (AUDIO_TIMELINE_PACKED && receiver.engine_v2_ready) {
+    (void)audio_engine_v2_set_frame_samples(&receiver.engine_v2,
+                                            AUDIO_TIMELINE_FRAME_SAMPLES);
+  }
 }
 
 void audio_receiver_stop_buffered_only(void) {

@@ -189,6 +189,9 @@ bool audio_stream_process_frame(audio_receiver_state_t *state,
                                 uint32_t timestamp, const uint8_t *audio_data,
                                 size_t audio_len);
 
+/* Packets that did not arrive the first time, since start-up. */
+uint32_t audio_stream_realtime_lost(void);
+
 static inline audio_receiver_state_t *
 audio_stream_state(audio_stream_t *stream) {
   return (audio_receiver_state_t *)stream->ctx;

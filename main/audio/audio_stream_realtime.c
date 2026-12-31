@@ -17,6 +17,8 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 
 #include "audio_crypto.h"
 #include "network/socket_utils.h"
@@ -24,8 +26,21 @@
 #define RTP_HEADER_SIZE 12
 // Must fit the ~11 KB largest free block that survives the Bluetooth teardown,
 // so keep it under that even though the heap has ~40 KB free at this point.
-#define AUDIO_RECV_STACK_SIZE   8192
-#define AUDIO_CTRL_STACK_SIZE   4096
+#ifdef CONFIG_SPIRAM
+#define AUDIO_RECV_STACK_SIZE 8192
+#else
+#define AUDIO_RECV_STACK_SIZE 4096
+#endif
+#define AUDIO_CTRL_STACK_SIZE 4096
+#ifdef CONFIG_FREERTOS_UNICORE
+/* Decoding takes most of the one core, so it gives way to the PTP clock (6)
+ * and to the control port, whose waiting packets hold Wi-Fi buffers. */
+#define AUDIO_RECV_PRIORITY 5
+#define AUDIO_CTRL_PRIORITY 8
+#else
+#define AUDIO_RECV_PRIORITY 8
+#define AUDIO_CTRL_PRIORITY 7
+#endif
 #define RESEND_ERROR_BACKOFF_US 300000 // Backoff after sendto failure
 // Requests per pass over the missing packets, one per run of them.
 #define RESEND_MAX_REQUESTS 16
@@ -141,6 +156,12 @@ static void resend_sync(audio_receiver_state_t *state) {
   }
 }
 
+static uint32_t s_lost;
+
+uint32_t audio_stream_realtime_lost(void) {
+  return s_lost;
+}
+
 /* Once a second while packets go astray, what became of them.  queue_max is
  * the most still waiting on the socket after a read: the socket drops what
  * does not fit, so a queue near its limit means this task fell behind, and
@@ -188,11 +209,11 @@ static void resend_service(audio_receiver_state_t *state, bool backlog) {
        now - state->last_resend_error_time_us >= RESEND_ERROR_BACKOFF_US);
 
   uint32_t cursor_rtp = 0;
-  const bool playing =
-      audio_engine_v2_play_cursor(&state->engine_v2, &cursor_rtp);
+  const bool cursor_known =
+      audio_engine_v2_due_rtp(&state->engine_v2, &cursor_rtp);
   rtp_resend_range_t ranges[RESEND_MAX_REQUESTS];
   const size_t n =
-      rtp_resend_collect(&state->resend, (uint32_t)(now / 1000), playing,
+      rtp_resend_collect(&state->resend, (uint32_t)(now / 1000), cursor_known,
                          cursor_rtp, ranges, can_ask ? RESEND_MAX_REQUESTS : 0);
   for (size_t i = 0; i < n; i++) {
     if (!send_resend_request(state, ranges[i].first, ranges[i].count)) {
@@ -237,11 +258,55 @@ static void packet_report(audio_receiver_state_t *state,
   s_pkt.since_us = now;
 }
 
+/* Packets sent again arrive on the control socket.  They are handed to the
+ * receiver task, the only one that may touch the decoder, and go before what
+ * waits on the data socket.  One that does not fit is asked for again. */
+#define REPAIRS          6U
+#define REPAIRS_ASK_MORE 2U // with no more than this waiting, ask for others
+/* Behind by this much, speed goes before quality. */
+#define HURRY_QUEUED_BYTES 5000
+#define HURRY_MISSING      8U
+
+typedef struct {
+  uint16_t len;
+  uint8_t data[];
+} repair_t;
+static QueueHandle_t s_repairs;
+
+static void repair_put(const uint8_t *data, size_t len) {
+  repair_t *repair = malloc(sizeof(*repair) + len);
+  if (!repair) {
+    return;
+  }
+  repair->len = (uint16_t)len;
+  memcpy(repair->data, data, len);
+  if (xQueueSend(s_repairs, &repair, 0) != pdTRUE) {
+    free(repair);
+  }
+}
+
+static void repairs_clear(void) {
+  repair_t *repair;
+  while (s_repairs && xQueueReceive(s_repairs, &repair, 0) == pdTRUE) {
+    free(repair);
+  }
+}
+
+static bool realtime_handle_packet(audio_stream_t *stream,
+                                   const uint8_t *packet, size_t len);
+
 static bool realtime_receive_packet(audio_stream_t *stream, uint8_t *packet,
                                     struct sockaddr_in *src_addr,
                                     socklen_t *addr_len) {
   audio_receiver_state_t *state = audio_stream_state(stream);
   packet_report(state, stream, esp_timer_get_time());
+
+  repair_t *repair;
+  if (xQueueReceive(s_repairs, &repair, 0) == pdTRUE) {
+    (void)realtime_handle_packet(stream, repair->data, repair->len);
+    free(repair);
+    return true;
+  }
 
   ssize_t len = recvfrom(state->data_socket, packet, MAX_RTP_PACKET_SIZE, 0,
                          (struct sockaddr *)src_addr, addr_len);
@@ -260,7 +325,12 @@ static bool realtime_receive_packet(audio_stream_t *stream, uint8_t *packet,
   if (len == 0) {
     return true;
   }
+  return realtime_handle_packet(stream, packet, (size_t)len);
+}
 
+static bool realtime_handle_packet(audio_stream_t *stream,
+                                   const uint8_t *packet, size_t len) {
+  audio_receiver_state_t *state = audio_stream_state(stream);
   state->stats.packets_received++;
   s_pkt.received++;
   int queued = 0;
@@ -270,7 +340,7 @@ static bool realtime_receive_packet(audio_stream_t *stream, uint8_t *packet,
   }
 
   const uint8_t *rtp_data = packet;
-  size_t rtp_len = (size_t)len;
+  size_t rtp_len = len;
 
   /* Retransmit packets (payload type 0x56, usually marker 0xD6) have a
      4-byte outer header before the inner RTP packet. Strip it and parse the
@@ -293,9 +363,16 @@ static bool realtime_receive_packet(audio_stream_t *stream, uint8_t *packet,
   }
 
   resend_sync(state);
+  const uint32_t skipped_before = state->resend.counts.skipped;
   const rtp_resend_verdict_t verdict =
       rtp_resend_on_packet(&state->resend, seq, timestamp, is_retransmit);
-  resend_service(state, queued > 0);
+  s_lost += state->resend.counts.skipped - skipped_before;
+  resend_service(state, queued > 0 || uxQueueMessagesWaiting(s_repairs) >
+                                          REPAIRS_ASK_MORE);
+  audio_timeline_set_hurry(&state->engine_v2.timeline,
+                           queued > HURRY_QUEUED_BYTES ||
+                               rtp_resend_outstanding(&state->resend) >
+                                   HURRY_MISSING);
   if (verdict == RTP_RESEND_UNWANTED) {
     ESP_LOGD(TAG, "Dropping unwanted %s seq=%u",
              is_retransmit ? "retransmit" : "packet", seq);
@@ -458,22 +535,11 @@ static void control_receiver_task(void *pvParameters) {
       }
       break;
 
-    case 0x56: { // Retransmit response — forward inner RTP to data socket
-      if (len < 8 || state->data_socket <= 0) {
-        break;
+    case 0x56: // Retransmit response: an RTP packet behind a 4-byte header
+      if (len >= 4 + RTP_HEADER_SIZE) {
+        repair_put(packet, (size_t)len);
       }
-      /* Re-wrap as a 0x56 retransmit and send to our own data socket so the
-         receiver task processes it in the same thread as normal packets.
-         This avoids concurrent access to the decoder and decrypt buffer. */
-      packet[1] = 0x56;
-      struct sockaddr_in self = {0};
-      self.sin_family = AF_INET;
-      self.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-      self.sin_port = htons(state->data_port);
-      sendto(state->data_socket, packet, (size_t)len, 0,
-             (struct sockaddr *)&self, sizeof(self));
       break;
-    }
 
     default:
       if (len >= 4) {
@@ -513,14 +579,22 @@ static esp_err_t realtime_start(audio_stream_t *stream, uint16_t port) {
     }
   }
 
+  if (!s_repairs) {
+    s_repairs = xQueueCreate(REPAIRS, sizeof(repair_t *));
+    if (!s_repairs) {
+      return ESP_ERR_NO_MEM;
+    }
+  }
+  repairs_clear();
+
   uint16_t bound_port = port;
   state->data_socket = socket_utils_bind_udp(port, 1, 131072, &bound_port);
   if (state->data_socket < 0) {
     return ESP_FAIL;
   }
-  // Keep the receive loop awake so resend_service() can repeat NACKs even
+  // Short, so that resend_service() and waiting repairs get their turn even
   // when no fresh RTP packets arrive.
-  struct timeval tv = {.tv_sec = 0, .tv_usec = 100000};
+  struct timeval tv = {.tv_sec = 0, .tv_usec = 20000};
   setsockopt(state->data_socket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   state->data_port = bound_port;
 
@@ -545,8 +619,8 @@ static esp_err_t realtime_start(audio_stream_t *stream, uint16_t port) {
 
   state->task_handle = NULL;
   BaseType_t task_ret = xTaskCreatePinnedToCore(
-      receiver_task, "audio_recv", AUDIO_RECV_STACK_SIZE, stream, 8,
-      &state->task_handle, AUDIO_TASK_CORE);
+      receiver_task, "audio_recv", AUDIO_RECV_STACK_SIZE, stream,
+      AUDIO_RECV_PRIORITY, &state->task_handle, AUDIO_TASK_CORE);
   if (task_ret != pdPASS || !state->task_handle) {
     ESP_LOGE(TAG, "Failed to create receiver task");
     if (state->control_socket > 0) {
@@ -562,8 +636,8 @@ static esp_err_t realtime_start(audio_stream_t *stream, uint16_t port) {
   if (state->control_socket > 0) {
     state->control_task_handle = NULL;
     task_ret = xTaskCreatePinnedToCore(
-        control_receiver_task, "ctrl_recv", AUDIO_CTRL_STACK_SIZE, stream, 7,
-        &state->control_task_handle, AUDIO_TASK_CORE);
+        control_receiver_task, "ctrl_recv", AUDIO_CTRL_STACK_SIZE, stream,
+        AUDIO_CTRL_PRIORITY, &state->control_task_handle, AUDIO_TASK_CORE);
     if (task_ret != pdPASS || !state->control_task_handle) {
       ESP_LOGE(TAG, "Failed to create control receiver task");
       close(state->control_socket);
@@ -598,7 +672,9 @@ static void realtime_stop(audio_stream_t *stream) {
 
   if (!realtime_wait_for_tasks_stopped(state, 20)) {
     ESP_LOGW(TAG, "Audio receiver task did not exit within timeout");
+    return;
   }
+  repairs_clear();
 }
 
 static uint16_t realtime_get_port(audio_stream_t *stream) {

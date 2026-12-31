@@ -13,6 +13,8 @@ set( SRC_FILES
     "audio/audio_epoch.c"
     "audio/audio_clock_map.c"
     "audio/audio_timeline.c"
+    "audio/alac_stereo16.c"
+    "audio/pcm_pack.c"
     "audio/audio_scheduler.c"
     "audio/audio_engine_v2.c"
     "audio/audio_decode_worker.c"
@@ -50,6 +52,20 @@ set( SRC_FILES
     "playback_events.c"
     "dacp_client.c"
 )
+
+if(CONFIG_IDF_TARGET_ESP32C3)
+    list(REMOVE_ITEM SRC_FILES "main.c" "network/web_server.c" "network/ota.c"
+         "network/dns_server.c" "network/log_stream.c" "network/wifi.c"
+         "led.c" "buttons.c")
+    list(APPEND SRC_FILES "main_c3.c" "network/wifi_c3.c" "network/update_c3.c"
+         "c3_stubs.c")
+    set_source_files_properties("audio/rtp_resend.c" PROPERTIES
+        COMPILE_DEFINITIONS "RTP_RESEND_PACKETS_PER_SECOND=160U")
+endif()
+
+if(NOT CONFIG_AIRPLAY_CLASSIC)
+    list(REMOVE_ITEM SRC_FILES "rtsp/rtsp_rsa.c" "network/ntp_clock.c" "dacp_client.c")
+endif()
 
 # Select audio output implementation at compile time. audio_output_common.c
 # carries weak defaults for the optional entry points, so a backend only has
@@ -112,6 +128,7 @@ set( INC_DIRS
 
 set( DEPS
     esp_driver_gpio
+    esp_driver_tsens
     esp_driver_spi
     nvs_flash
     esp_wifi

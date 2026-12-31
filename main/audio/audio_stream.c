@@ -165,9 +165,17 @@ bool audio_stream_process_accepted_frame(audio_receiver_state_t *state,
   }
 
   audio_decode_info_t info = {0};
+  // The RTSP task replaces the decoder when a sender repeats SETUP.
+  if (!state->decoder_mutex ||
+      xSemaphoreTake(state->decoder_mutex, pdMS_TO_TICKS(500)) != pdTRUE) {
+    return false;
+  }
   int decoded_samples =
-      audio_decoder_decode(state->decoder, audio_data, audio_len, decode_buffer,
-                           capacity_samples, &info);
+      state->decoder
+          ? audio_decoder_decode(state->decoder, audio_data, audio_len,
+                                 decode_buffer, capacity_samples, &info)
+          : -1;
+  xSemaphoreGive(state->decoder_mutex);
   if (decoded_samples <= 0) {
     return false;
   }

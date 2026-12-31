@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
+#include "freertos/ringbuf.h"
 #include "freertos/task.h"
 
 #include "esp_heap_caps.h"
@@ -53,7 +54,9 @@ typedef struct audio_decode_job {
 
 struct audio_decode_worker {
   audio_receiver_state_t *state;
+#ifdef CONFIG_SPIRAM
   QueueHandle_t queue;
+#endif
   TaskHandle_t task;
   volatile bool running;
   volatile uint32_t cancel_generation;
@@ -61,35 +64,196 @@ struct audio_decode_worker {
 
 static const char *TAG = "audio_decode";
 
-static audio_decode_job_t *job_alloc(size_t payload_len) {
-  if (payload_len == 0U || payload_len > AUDIO_DECODE_MAX_PAYLOAD ||
-      payload_len > SIZE_MAX - sizeof(audio_decode_job_t)) {
-    return NULL;
-  }
-
-  const size_t bytes = sizeof(audio_decode_job_t) + payload_len;
-  audio_decode_job_t *job = NULL;
 #ifdef CONFIG_SPIRAM
-  job = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#endif
-  if (!job) {
-    job = malloc(bytes);
+#define JOB_WAIT portMAX_DELAY
+
+static bool queue_open(audio_decode_worker_t *worker) {
+  worker->queue = xQueueCreateWithCaps(AUDIO_DECODE_QUEUE_DEPTH,
+                                       sizeof(audio_decode_job_t *),
+                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!worker->queue) {
+    worker->queue = xQueueCreateWithCaps(AUDIO_DECODE_QUEUE_DEPTH,
+                                         sizeof(audio_decode_job_t *),
+                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   }
-  return job;
+  if (!worker->queue) {
+    return false;
+  }
+  ESP_LOGI(
+      TAG, "DQ1 pointer-job queue ready: depth=%u max_payload=%u ownership=job",
+      (unsigned)AUDIO_DECODE_QUEUE_DEPTH, (unsigned)AUDIO_DECODE_MAX_PAYLOAD);
+  return true;
+}
+
+static void queue_close(audio_decode_worker_t *worker) {
+  vQueueDeleteWithCaps(worker->queue);
+}
+
+static void queue_wake(audio_decode_worker_t *worker) {
+  audio_decode_job_t *stop = NULL;
+  (void)xQueueSend(worker->queue, (const void *)&stop, 0);
+}
+
+static size_t queue_waiting(const audio_decode_worker_t *worker) {
+  return (size_t)uxQueueMessagesWaiting(worker->queue);
+}
+
+static bool queue_nearly_full(const audio_decode_worker_t *worker) {
+  return queue_waiting(worker) >= (AUDIO_DECODE_QUEUE_DEPTH - 4U);
+}
+
+static audio_decode_enqueue_result_t job_new(audio_decode_worker_t *worker,
+                                             size_t payload_len,
+                                             TickType_t timeout,
+                                             audio_decode_job_t **job) {
+  (void)timeout;
+  const size_t bytes = sizeof(audio_decode_job_t) + payload_len;
+  *job = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!*job) {
+    *job = malloc(bytes);
+  }
+  if (!*job) {
+    ESP_LOGW(TAG, "DQ1 allocation drop: payload=%u pending=%u",
+             (unsigned)payload_len, (unsigned)queue_waiting(worker));
+    return AUDIO_DECODE_ENQUEUE_DROP;
+  }
+  return AUDIO_DECODE_ENQUEUE_OK;
 }
 
 static void job_free(audio_decode_job_t *job) {
   free(job);
 }
 
+static audio_decode_enqueue_result_t job_send(audio_decode_worker_t *worker,
+                                              audio_decode_job_t *job,
+                                              TickType_t timeout) {
+  /* Close the race with a concurrent flush after allocation/copy. */
+  if (!worker->running ||
+      job->generation !=
+          __atomic_load_n(&worker->cancel_generation, __ATOMIC_ACQUIRE) ||
+      !audio_epoch_matches(&worker->state->engine_v2.epoch,
+                           job->packet.epoch)) {
+    job_free(job);
+    return AUDIO_DECODE_ENQUEUE_DROP;
+  }
+  if (xQueueSend(worker->queue, (const void *)&job, timeout) != pdTRUE) {
+    job_free(job);
+    return AUDIO_DECODE_ENQUEUE_RETRY;
+  }
+  return AUDIO_DECODE_ENQUEUE_OK;
+}
+
+static bool job_receive(audio_decode_worker_t *worker, audio_decode_job_t **job,
+                        TickType_t wait) {
+  return xQueueReceive(worker->queue, (void *)job, wait) == pdTRUE;
+}
+#else
+/* Without PSRAM all jobs share one block that is never freed: allocating each
+ * one fragments the heap until Wi-Fi and TCP get no more buffers. */
+#define RING_BYTES (56U * 1024U)      // 1.7 s of 256 kbps AAC
+#define JOB_WAIT   pdMS_TO_TICKS(100) // the ring cannot carry a stop signal
+
+static uint8_t *s_ring_block;
+static bool s_ring_lent;
+static StaticRingbuffer_t s_ring_state;
+static RingbufHandle_t s_ring;
+
+static bool ring_block_available(void) {
+  if (s_ring || s_ring_lent) {
+    return false;
+  }
+  if (!s_ring_block) {
+    s_ring_block = malloc(RING_BYTES);
+  }
+  return s_ring_block != NULL;
+}
+
+uint8_t *audio_decode_ring_borrow(size_t *bytes) {
+  if (!ring_block_available()) {
+    return NULL;
+  }
+  s_ring_lent = true;
+  *bytes = RING_BYTES;
+  return s_ring_block;
+}
+
+void audio_decode_ring_return(void) {
+  s_ring_lent = false;
+}
+
+static bool queue_open(audio_decode_worker_t *worker) {
+  (void)worker;
+  if (!ring_block_available()) {
+    return false;
+  }
+  s_ring = xRingbufferCreateStatic(RING_BYTES, RINGBUF_TYPE_NOSPLIT,
+                                   s_ring_block, &s_ring_state);
+  return s_ring != NULL;
+}
+
+static void queue_close(audio_decode_worker_t *worker) {
+  (void)worker;
+  vRingbufferDelete(s_ring);
+  s_ring = NULL;
+}
+
+static void queue_wake(audio_decode_worker_t *worker) {
+  (void)worker;
+}
+
+static size_t queue_waiting(const audio_decode_worker_t *worker) {
+  (void)worker;
+  UBaseType_t waiting = 0;
+  vRingbufferGetInfo(s_ring, NULL, NULL, NULL, NULL, &waiting);
+  return waiting;
+}
+
+static bool queue_nearly_full(const audio_decode_worker_t *worker) {
+  (void)worker; // job_new() waits for room instead
+  return false;
+}
+
+static audio_decode_enqueue_result_t job_new(audio_decode_worker_t *worker,
+                                             size_t payload_len,
+                                             TickType_t timeout,
+                                             audio_decode_job_t **job) {
+  (void)worker;
+  return xRingbufferSendAcquire(s_ring, (void **)job,
+                                sizeof(**job) + payload_len, timeout) == pdTRUE
+             ? AUDIO_DECODE_ENQUEUE_OK
+             : AUDIO_DECODE_ENQUEUE_RETRY;
+}
+
+static void job_free(audio_decode_job_t *job) {
+  vRingbufferReturnItem(s_ring, job);
+}
+
+static audio_decode_enqueue_result_t job_send(audio_decode_worker_t *worker,
+                                              audio_decode_job_t *job,
+                                              TickType_t timeout) {
+  (void)worker;
+  (void)timeout;
+  xRingbufferSendComplete(s_ring, job);
+  return AUDIO_DECODE_ENQUEUE_OK;
+}
+
+static bool job_receive(audio_decode_worker_t *worker, audio_decode_job_t **job,
+                        TickType_t wait) {
+  (void)worker;
+  size_t bytes;
+  *job = xRingbufferReceive(s_ring, &bytes, wait);
+  return *job != NULL;
+}
+#endif
+
 static void decode_task(void *arg) {
   audio_decode_worker_t *worker = (audio_decode_worker_t *)arg;
   TickType_t busy_since = xTaskGetTickCount();
 
   for (;;) {
-    const bool will_wait = uxQueueMessagesWaiting(worker->queue) == 0U;
+    const bool will_wait = queue_waiting(worker) == 0U;
     audio_decode_job_t *job = NULL;
-    if (xQueueReceive(worker->queue, (void *)&job, portMAX_DELAY) != pdTRUE) {
+    if (!job_receive(worker, &job, JOB_WAIT) && worker->running) {
       continue;
     }
     if (will_wait) {
@@ -149,15 +313,7 @@ esp_err_t audio_decode_worker_create(audio_receiver_state_t *state,
     return ESP_ERR_NO_MEM;
   }
   worker->state = state;
-  worker->queue = xQueueCreateWithCaps(AUDIO_DECODE_QUEUE_DEPTH,
-                                       sizeof(audio_decode_job_t *),
-                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!worker->queue) {
-    worker->queue = xQueueCreateWithCaps(AUDIO_DECODE_QUEUE_DEPTH,
-                                         sizeof(audio_decode_job_t *),
-                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  }
-  if (!worker->queue) {
+  if (!queue_open(worker)) {
     free(worker);
     return ESP_ERR_NO_MEM;
   }
@@ -168,20 +324,17 @@ esp_err_t audio_decode_worker_create(audio_receiver_state_t *state,
       AUDIO_DECODE_TASK_PRIORITY, &worker->task, AUDIO_DECODE_TASK_CORE);
   if (ok != pdPASS || !worker->task) {
     worker->running = false;
-    vQueueDeleteWithCaps(worker->queue);
+    queue_close(worker);
     free(worker);
     return ESP_ERR_NO_MEM;
   }
 
-  ESP_LOGI(
-      TAG, "DQ1 pointer-job queue ready: depth=%u max_payload=%u ownership=job",
-      (unsigned)AUDIO_DECODE_QUEUE_DEPTH, (unsigned)AUDIO_DECODE_MAX_PAYLOAD);
   *out_worker = worker;
   return ESP_OK;
 }
 
 void audio_decode_worker_discard_pending(audio_decode_worker_t *worker) {
-  if (!worker || !worker->queue) {
+  if (!worker) {
     return;
   }
 
@@ -193,7 +346,7 @@ void audio_decode_worker_discard_pending(audio_decode_worker_t *worker) {
 
   size_t discarded = 0U;
   audio_decode_job_t *job = NULL;
-  while (xQueueReceive(worker->queue, (void *)&job, 0) == pdTRUE) {
+  while (job_receive(worker, &job, 0)) {
     if (job) {
       job_free(job);
       discarded++;
@@ -211,14 +364,11 @@ void audio_decode_worker_destroy(audio_decode_worker_t *worker) {
     return;
   }
 
-  if (worker->queue) {
-    audio_decode_worker_discard_pending(worker);
-  }
+  audio_decode_worker_discard_pending(worker);
 
   if (worker->task) {
     worker->running = false;
-    audio_decode_job_t *stop = NULL;
-    (void)xQueueSend(worker->queue, (const void *)&stop, 0);
+    queue_wake(worker);
     for (int i = 0; i < 100 && worker->task; ++i) {
       vTaskDelay(1);
     }
@@ -230,15 +380,8 @@ void audio_decode_worker_destroy(audio_decode_worker_t *worker) {
     return;
   }
 
-  if (worker->queue) {
-    audio_decode_job_t *job = NULL;
-    while (xQueueReceive(worker->queue, (void *)&job, 0) == pdTRUE) {
-      if (job) {
-        job_free(job);
-      }
-    }
-    vQueueDeleteWithCaps(worker->queue);
-  }
+  audio_decode_worker_discard_pending(worker);
+  queue_close(worker);
   free(worker);
 }
 
@@ -246,8 +389,8 @@ audio_decode_enqueue_result_t
 audio_decode_worker_enqueue(audio_decode_worker_t *worker,
                             const audio_encoded_packet_t *packet,
                             uint32_t timeout_ms) {
-  if (!worker || !worker->running || !worker->queue || !packet ||
-      !packet->payload || packet->payload_len == 0U ||
+  if (!worker || !worker->running || !packet || !packet->payload ||
+      packet->payload_len == 0U ||
       packet->payload_len > AUDIO_DECODE_MAX_PAYLOAD) {
     return AUDIO_DECODE_ENQUEUE_DROP;
   }
@@ -259,12 +402,15 @@ audio_decode_worker_enqueue(audio_decode_worker_t *worker,
     return AUDIO_DECODE_ENQUEUE_DROP;
   }
 
-  audio_decode_job_t *job = job_alloc(packet->payload_len);
-  if (!job) {
-    ESP_LOGW(TAG, "DQ1 allocation drop: payload=%u pending=%u",
-             (unsigned)packet->payload_len,
-             (unsigned)uxQueueMessagesWaiting(worker->queue));
-    return AUDIO_DECODE_ENQUEUE_DROP;
+  TickType_t timeout = timeout_ms == 0U ? 0 : pdMS_TO_TICKS(timeout_ms);
+  if (timeout_ms > 0U && timeout == 0) {
+    timeout = 1;
+  }
+  audio_decode_job_t *job = NULL;
+  const audio_decode_enqueue_result_t result =
+      job_new(worker, packet->payload_len, timeout, &job);
+  if (result != AUDIO_DECODE_ENQUEUE_OK) {
+    return result;
   }
 
   job->generation = generation;
@@ -272,34 +418,13 @@ audio_decode_worker_enqueue(audio_decode_worker_t *worker,
   memcpy(job->payload, packet->payload, packet->payload_len);
   job->packet.payload = job->payload;
 
-  /* Close the race with a concurrent flush after allocation/copy. */
-  if (!worker->running ||
-      generation !=
-          __atomic_load_n(&worker->cancel_generation, __ATOMIC_ACQUIRE) ||
-      !audio_epoch_matches(&worker->state->engine_v2.epoch, packet->epoch)) {
-    job_free(job);
-    return AUDIO_DECODE_ENQUEUE_DROP;
-  }
-
-  TickType_t timeout = timeout_ms == 0U ? 0 : pdMS_TO_TICKS(timeout_ms);
-  if (timeout_ms > 0U && timeout == 0) {
-    timeout = 1;
-  }
-  if (xQueueSend(worker->queue, (const void *)&job, timeout) != pdTRUE) {
-    job_free(job);
-    return AUDIO_DECODE_ENQUEUE_RETRY;
-  }
-
-  return AUDIO_DECODE_ENQUEUE_OK;
+  return job_send(worker, job, timeout);
 }
 
 size_t audio_decode_worker_pending(const audio_decode_worker_t *worker) {
-  if (!worker || !worker->queue) {
-    return 0;
-  }
-  return (size_t)uxQueueMessagesWaiting(worker->queue);
+  return worker ? queue_waiting(worker) : 0U;
 }
 
 bool audio_decode_worker_is_nearly_full(const audio_decode_worker_t *worker) {
-  return audio_decode_worker_pending(worker) >= (AUDIO_DECODE_QUEUE_DEPTH - 4U);
+  return worker && queue_nearly_full(worker);
 }

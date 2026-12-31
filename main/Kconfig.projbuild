@@ -737,4 +737,12 @@ menu "Airplay ESP Configuration"
                 initial burst runs much faster than this so the filter
                 converges before the client reports itself available.
     endmenu
+
+    config AIRPLAY_CLASSIC
+        bool "Classic AirPlay (AirPlay 1) senders"
+        default n if IDF_TARGET_ESP32C3
+        default y
+        help
+            Accept senders that predate AirPlay 2, and send button presses back
+            to them (DACP, which only AirPlay 1 has).
 endmenu

@@ -220,6 +220,12 @@ void audio_receiver_set_playing(bool playing);
 bool audio_receiver_is_playing(void);
 
 /**
+ * Since start-up: live packets that did not arrive the first time, and how
+ * much music had to be filled in with silence.
+ */
+void audio_receiver_get_losses(uint32_t *lost_packets, uint32_t *gap_ms);
+
+/**
  * Reset timing anchor (call when PTP clock changes, e.g., SETPEERS)
  */
 void audio_receiver_reset_timing(void);

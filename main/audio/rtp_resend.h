@@ -36,6 +36,11 @@
 #ifndef RTP_RESEND_REQUESTS_PER_SECOND
 #define RTP_RESEND_REQUESTS_PER_SECOND 48U
 #endif
+// Packets asked for in a second, or 0 for no limit.  The answers come all at
+// once, and a slow board that asks for too many loses part of the stream too.
+#ifndef RTP_RESEND_PACKETS_PER_SECOND
+#define RTP_RESEND_PACKETS_PER_SECOND 0U
+#endif
 // After this many requests with nothing resent, the sender is taken to be
 // ignoring them: asking stops for RTP_RESEND_SILENT_MS, then
 // RTP_RESEND_PROBE_REQUESTS more are tried, and so on until one is answered.
@@ -78,6 +83,9 @@ typedef struct {
   // Requests made in the current quarter second.
   uint32_t budget_window;
   uint32_t budget_used;
+  // Packets asked for in the current 31 ms.
+  uint32_t packet_window;
+  uint32_t packets_used;
   // Requests since a retransmission last arrived, and the pause they earn.
   uint32_t unanswered;
   bool silent;

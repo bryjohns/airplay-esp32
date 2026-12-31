@@ -26,6 +26,7 @@ typedef struct {
   uint64_t blocks_inserted;
   uint64_t blocks_rejected;
   uint64_t concealed_samples;
+  uint32_t dry_samples; // silence since playback ran out of audio
   int64_t last_status_log_us;
   uint64_t conceal_events;
   /* Conceal activity since the last status log, so the render path never has
@@ -87,6 +88,10 @@ bool audio_engine_v2_is_nearly_full(audio_engine_v2_t *engine);
  * only uses it to stop asking for packets that are already due. */
 bool audio_engine_v2_play_cursor(const audio_engine_v2_t *engine,
                                  uint32_t *rtp);
+/* The same while playing, else where playback should be by now. */
+bool audio_engine_v2_due_rtp(const audio_engine_v2_t *engine, uint32_t *rtp);
+/* Music replaced by silence since start-up, over all sessions. */
+uint32_t audio_engine_v2_gap_ms(void);
 
 /* AirPlay 2 deferred FLUSHBUFFERED.  Drops buffered PCM from `flush_rtp`
  * onwards while leaving earlier audio, the epoch and the clock map intact, so

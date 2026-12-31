@@ -77,12 +77,14 @@ esp_err_t settings_init(void) {
       ESP_LOGI(TAG, "Loaded volume: %.2f dB", g_volume_db);
     }
 
+#ifdef CONFIG_AIRPLAY_CLASSIC
     uint8_t airplay_v1;
     if (nvs_get_u8(nvs, NVS_KEY_AIRPLAY_V1, &airplay_v1) == ESP_OK) {
       g_airplay_v1 = airplay_v1 != 0;
       ESP_LOGI(TAG, "Loaded AirPlay mode: %s",
                g_airplay_v1 ? "v1 (classic RAOP)" : "v2");
     }
+#endif
 
 #ifdef CONFIG_SENDSPIN_ENABLE
     uint8_t sendspin;

@@ -17,6 +17,22 @@ static const char *TAG = "audio_v2";
  * shorter slice keeps the decode task responsive to epoch changes even if the
  * consumer never signals. */
 #define AUDIO_V2_PUSH_WAIT_SLICE_MS 50U
+#ifdef CONFIG_SPIRAM
+#define AUDIO_V2_PREROLL_MS 180U
+#else
+// A start can fall anywhere in the first block, so only the others count.
+#define AUDIO_V2_PREROLL_MS 60U
+_Static_assert(48000U * AUDIO_V2_PREROLL_MS / 1000U <=
+                   (AUDIO_V2_TIMELINE_BLOCKS - 1U) *
+                       AUDIO_TIMELINE_FRAME_SAMPLES,
+               "preroll must fit in the timeline");
+#endif
+
+static uint32_t s_gap_us;
+
+uint32_t audio_engine_v2_gap_ms(void) {
+  return s_gap_us / 1000U;
+}
 
 /* Startup watchdog: first report, then the interval between repeats. */
 #define START_STALL_AFTER_US  3000000LL
@@ -42,7 +58,7 @@ esp_err_t audio_engine_v2_init(audio_engine_v2_t *engine,
 
   engine->format = *format;
   uint32_t preroll_samples =
-      (uint32_t)((uint64_t)format->sample_rate * 180U / 1000U);
+      (uint32_t)((uint64_t)format->sample_rate * AUDIO_V2_PREROLL_MS / 1000U);
   audio_scheduler_init(&engine->scheduler, preroll_samples, 1000000LL);
   engine->playing = false;
   engine->initialized = true;
@@ -79,6 +95,7 @@ uint32_t audio_engine_v2_begin_epoch(audio_engine_v2_t *engine,
   audio_clock_map_reset(&engine->clock_map);
   audio_scheduler_begin_epoch(&engine->scheduler, next, now_us);
   engine->concealed_samples = 0;
+  engine->dry_samples = 0;
   engine->blocks_inserted = 0;
   engine->blocks_rejected = 0;
   engine->last_status_log_us = 0;
@@ -116,7 +133,7 @@ void audio_engine_v2_set_format(audio_engine_v2_t *engine,
   }
   engine->format = *format;
   engine->scheduler.preroll_samples =
-      (uint32_t)((uint64_t)format->sample_rate * 180U / 1000U);
+      (uint32_t)((uint64_t)format->sample_rate * AUDIO_V2_PREROLL_MS / 1000U);
 }
 
 bool audio_engine_v2_set_frame_samples(audio_engine_v2_t *engine,
@@ -267,6 +284,7 @@ void audio_engine_v2_set_playing(audio_engine_v2_t *engine, bool playing) {
 
   if (!playing) {
     engine->start_watchdog_armed = false;
+    engine->dry_samples = 0;
     if (engine->scheduler.state != AUDIO_SCHED_PAUSED) {
       audio_scheduler_set_paused(&engine->scheduler, true);
     }
@@ -311,6 +329,17 @@ bool audio_engine_v2_play_cursor(const audio_engine_v2_t *engine,
   }
   *rtp = __atomic_load_n(&engine->scheduler.cursor_rtp, __ATOMIC_RELAXED);
   return true;
+}
+
+bool audio_engine_v2_due_rtp(const audio_engine_v2_t *engine, uint32_t *rtp) {
+  if (audio_engine_v2_play_cursor(engine, rtp)) {
+    return true;
+  }
+  if (!engine || !rtp || !engine->initialized || !engine->playing) {
+    return false;
+  }
+  *rtp = __atomic_load_n(&engine->scheduler.wanted_rtp, __ATOMIC_RELAXED);
+  return *rtp != 0U; // 0 until a render has worked it out
 }
 
 size_t audio_engine_v2_deferred_flush(audio_engine_v2_t *engine, uint32_t epoch,
@@ -382,6 +411,8 @@ bool audio_engine_v2_push_pcm(audio_engine_v2_t *engine, uint32_t epoch,
            (engine->timeline.frame_samples - samples) * channels *
                sizeof(int16_t));
   }
+
+  audio_timeline_store(&engine->timeline, &reservation);
 
   /* Phase 2: before publishing, revalidate stream identity. A FLUSH/seek can
    * advance epoch while PCM is copied outside the locks. */
@@ -516,6 +547,19 @@ size_t audio_engine_v2_render(audio_engine_v2_t *engine,
     engine->last_conceal_gap_rtp = cursor_before;
   }
   engine->concealed_samples += concealed;
+  /* Running dry counts too, but only once playback goes on: silence before a
+   * new track, a seek or a resume is no gap. */
+  uint64_t gap = concealed;
+  if (engine->scheduler.state == AUDIO_SCHED_PLAYING) {
+    gap += engine->dry_samples;
+    engine->dry_samples = 0;
+  } else if (state_before == AUDIO_SCHED_PLAYING || engine->dry_samples > 0U) {
+    engine->dry_samples += (uint32_t)samples;
+  }
+  if (gap > 0U && engine->format.sample_rate > 0) {
+    s_gap_us +=
+        (uint32_t)(gap * 1000000U / (uint32_t)engine->format.sample_rate);
+  }
 
   int64_t now_us = esp_timer_get_time();
   if (engine->scheduler.state == AUDIO_SCHED_PLAYING &&

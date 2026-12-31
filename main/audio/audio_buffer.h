@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 /* Scratch space shared by the ALAC and AAC decoders.
  *
@@ -19,7 +20,11 @@
 #define AUDIO_MAX_CHANNELS     2
 #define AUDIO_BYTES_PER_SAMPLE 2
 /* Large enough for any frame either codec produces (AAC is 1024, ALAC 352). */
+#ifdef CONFIG_SPIRAM
 #define MAX_SAMPLES_PER_FRAME 4096
+#else
+#define MAX_SAMPLES_PER_FRAME 1024
+#endif
 
 typedef struct {
   int16_t *decode_buffer;

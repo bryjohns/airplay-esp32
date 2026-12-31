@@ -4,6 +4,7 @@
 #pragma once
 
 #include "esp_err.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 /**
@@ -20,6 +21,9 @@ uint16_t airplay_rtsp_port(void);
  * Handles initial connection requests from iOS devices
  */
 esp_err_t rtsp_server_start(void);
+
+/** Whether a sender is connected, playing or not. */
+bool rtsp_server_busy(void);
 
 /**
  * Stop the RTSP server

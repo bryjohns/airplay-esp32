@@ -155,6 +155,7 @@ static void ensure_stream_ports(rtsp_conn_t *conn, bool buffered) {
   }
 }
 
+#ifdef CONFIG_AIRPLAY_CLASSIC
 static bool start_ntp_timing_or_fail(int socket, rtsp_conn_t *conn,
                                      const rtsp_request_t *req) {
   if (conn->client_timing_port == 0 || conn->client_ip == 0) {
@@ -172,6 +173,7 @@ static bool start_ntp_timing_or_fail(int socket, rtsp_conn_t *conn,
   }
   return true;
 }
+#endif
 
 static bool start_audio_receiver_or_fail(int socket, rtsp_conn_t *conn,
                                          const rtsp_request_t *req,
@@ -349,9 +351,11 @@ static void handle_get(int socket, rtsp_conn_t *conn, const rtsp_request_t *req,
 static void handle_post(int socket, rtsp_conn_t *conn,
                         const rtsp_request_t *req, const uint8_t *raw,
                         size_t raw_len);
+#ifdef CONFIG_AIRPLAY_CLASSIC
 static void handle_announce(int socket, rtsp_conn_t *conn,
                             const rtsp_request_t *req, const uint8_t *raw,
                             size_t raw_len);
+#endif
 static void handle_setup(int socket, rtsp_conn_t *conn,
                          const rtsp_request_t *req, const uint8_t *raw,
                          size_t raw_len);
@@ -388,7 +392,9 @@ static const rtsp_method_handler_t method_handlers[] = {
     {"OPTIONS", handle_options},
     {"GET", handle_get},
     {"POST", handle_post},
+#ifdef CONFIG_AIRPLAY_CLASSIC
     {"ANNOUNCE", handle_announce},
+#endif
     {"SETUP", handle_setup},
     {"RECORD", handle_record},
     {"SET_PARAMETER", handle_set_parameter},
@@ -467,6 +473,7 @@ int rtsp_dispatch(int socket, rtsp_conn_t *conn, const uint8_t *raw_request,
 
   ESP_LOGD(TAG, "<- %s %s", req.method, req.path);
 
+#ifdef CONFIG_AIRPLAY_CLASSIC
   // Extract DACP headers if present (AirPlay 1 only — modern iOS AirPlay 2
   // does not send these; it uses MRP for remote control instead).
   // parse_raw_header uses a static buffer — copy before calling again.
@@ -489,6 +496,7 @@ int rtsp_dispatch(int socket, rtsp_conn_t *conn, const uint8_t *raw_request,
   if (conn->dacp_id[0] != '\0' && conn->active_remote[0] != '\0') {
     dacp_set_session(conn->dacp_id, conn->active_remote, conn->client_ip);
   }
+#endif
 
   // Find handler in dispatch table
   for (const rtsp_method_handler_t *h = method_handlers; h->method; h++) {
@@ -519,10 +527,15 @@ static void handle_options(int socket, rtsp_conn_t *conn,
   // AirPlay v1: handle Apple-Challenge if present. Triggered by request
   // shape, so safe unconditionally — iOS in AirPlay 2 mode does not send
   // this header.
+#ifdef CONFIG_AIRPLAY_CLASSIC
   const char *challenge = parse_raw_header(raw, raw_len, "Apple-Challenge:");
   if (challenge) {
     conn->protocol_version = 1;
   }
+#else
+  (void)raw;
+  (void)raw_len;
+#endif
 
   // A classic-only sender inspects this list and gives up straight after
   // OPTIONS if it sees the AirPlay 2 methods, so answer in the dialect this
@@ -535,6 +548,7 @@ static void handle_options(int socket, rtsp_conn_t *conn,
             "TEARDOWN, OPTIONS, POST, GET, SET_PARAMETER, GET_PARAMETER, "
             "SETPEERS, SETRATEANCHORTIME\r\n";
 
+#ifdef CONFIG_AIRPLAY_CLASSIC
   if (challenge) {
     // The sender verifies that the response embeds the address it connected
     // to, so take it from the socket: hardcoding the WiFi netif yields 0.0.0.0
@@ -562,6 +576,7 @@ static void handle_options(int socket, rtsp_conn_t *conn,
     }
     ESP_LOGW(TAG, "Failed to build Apple-Challenge response");
   }
+#endif
 
   rtsp_send_response(socket, conn, 200, "OK", req->cseq, public_methods, NULL,
                      0);
@@ -878,6 +893,7 @@ static void handle_post(int socket, rtsp_conn_t *conn,
   }
 }
 
+#ifdef CONFIG_AIRPLAY_CLASSIC
 static void parse_sdp(rtsp_conn_t *conn, const char *sdp, size_t len) {
   (void)len;
 
@@ -1049,6 +1065,7 @@ static void handle_announce(int socket, rtsp_conn_t *conn,
 
   rtsp_send_ok(socket, conn, req->cseq);
 }
+#endif
 
 static void handle_setup(int socket, rtsp_conn_t *conn,
                          const rtsp_request_t *req, const uint8_t *raw,
@@ -1078,6 +1095,14 @@ static void handle_setup(int socket, rtsp_conn_t *conn,
   bool is_v1_transport_setup =
       !request_has_streams &&
       parse_raw_header(raw, raw_len, "Transport:") != NULL;
+#ifndef CONFIG_AIRPLAY_CLASSIC
+  if (is_v1_transport_setup || (request_has_streams && !is_bplist)) {
+    ESP_LOGW(TAG, "SETUP: refused, classic AirPlay is not supported");
+    rtsp_send_response(socket, conn, 501, "Not Implemented", req->cseq, NULL,
+                       NULL, 0);
+    return;
+  }
+#endif
 
   if (body && body_len > 0 && is_bplist && request_has_streams) {
     conn->protocol_version = 2;
@@ -1222,6 +1247,7 @@ static void handle_setup(int socket, rtsp_conn_t *conn,
 
   // Handle initial SETUP vs stream SETUP
   if (!request_has_streams) {
+#ifdef CONFIG_AIRPLAY_CLASSIC
     // AirPlay v1: SETUP has no bplist body — transport info is in the header.
     // Detected by request shape (Transport: header present); AirPlay 2's
     // initial SETUP has neither streams nor a Transport header.
@@ -1265,6 +1291,7 @@ static void handle_setup(int socket, rtsp_conn_t *conn,
       conn->stream_active = true;
       return;
     }
+#endif
 
     ESP_LOGI(TAG, "SETUP: Initial connection setup (no streams)");
 
@@ -1377,6 +1404,7 @@ static void handle_setup(int socket, rtsp_conn_t *conn,
                        "Content-Type: application/x-apple-binary-plist\r\n",
                        (const char *)plist_body, plist_len);
   } else {
+#ifdef CONFIG_AIRPLAY_CLASSIC
     // AirPlay 1: Parse client's ports from Transport header
     rtsp_parse_transport((const char *)raw, &conn->client_control_port,
                          &conn->client_timing_port);
@@ -1396,6 +1424,7 @@ static void handle_setup(int socket, rtsp_conn_t *conn,
              conn->data_port, conn->control_port, conn->timing_port);
     rtsp_send_response(socket, conn, 200, "OK", req->cseq, transport_response,
                        NULL, 0);
+#endif
   }
 
   // Enable NACK retransmission if we know the client's control port

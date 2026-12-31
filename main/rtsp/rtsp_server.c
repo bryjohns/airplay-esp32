@@ -29,11 +29,16 @@
 #include "playback_events.h"
 #include "settings.h"
 #include "dacp_client.h"
+#include "update_c3.h"
 
 static const char *TAG = "rtsp_server";
 
 #define RTSP_BUFFER_INITIAL 4096
-#define RTSP_BUFFER_LARGE   ((size_t)256 * 1024)
+#ifdef CONFIG_SPIRAM
+#define RTSP_BUFFER_LARGE ((size_t)256 * 1024)
+#else
+#define RTSP_BUFFER_LARGE ((size_t)12 * 1024)
+#endif
 
 #define CLIENT_STACK_SIZE 8192
 #define SERVER_STACK_SIZE 4096
@@ -61,6 +66,10 @@ static int current_slot = 0;
 // Flag set by the play/pause button to tell the grace period loop
 // to send a DACP resume command and keep waiting for reconnect.
 static volatile bool s_resume_requested = false;
+
+bool rtsp_server_busy(void) {
+  return clients[0].task != NULL || clients[1].task != NULL;
+}
 
 // Public API for volume control
 void airplay_set_volume(float volume_db) {
@@ -207,6 +216,16 @@ static void client_task(void *pvParameters) {
   // latency to every command on this connection.
   int nodelay = 1;
   setsockopt(slot->socket, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+
+  // Else a phone that goes out of range holds the session for good.  Two
+  // minutes, so one that is only asleep keeps it.
+  const int keepalive = 1, idle_s = 60, interval_s = 10, probes = 6;
+  setsockopt(slot->socket, SOL_SOCKET, SO_KEEPALIVE, &keepalive,
+             sizeof(keepalive));
+  setsockopt(slot->socket, IPPROTO_TCP, TCP_KEEPIDLE, &idle_s, sizeof(idle_s));
+  setsockopt(slot->socket, IPPROTO_TCP, TCP_KEEPINTVL, &interval_s,
+             sizeof(interval_s));
+  setsockopt(slot->socket, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof(probes));
 
   while (server_running && !slot->should_stop) {
     if (conn->encrypted_mode) {
@@ -414,6 +433,20 @@ static void signal_old_client_stop(int old_slot) {
   // Task will clean itself up
 }
 
+// Not signal_old_client_stop(): nothing replaces this client, so it has to
+// release the session itself.
+static bool end_current_session(void) {
+  client_slot_t *client = &clients[current_slot];
+  client->should_stop = true;
+  if (client->socket >= 0) {
+    shutdown(client->socket, SHUT_RDWR);
+  }
+  for (int i = 0; i < 30 && rtsp_server_busy(); i++) {
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+  return !rtsp_server_busy();
+}
+
 static void server_task(void *pvParameters) {
   (void)pvParameters;
 
@@ -467,7 +500,11 @@ static void server_task(void *pvParameters) {
   ESP_LOGI(TAG, "RTSP server listening on port %d", airplay_rtsp_port());
   server_running = true;
 
+  update_c3_open();
   while (server_running) {
+    if (update_c3_wait(server_socket, end_current_session)) {
+      continue;
+    }
     int new_socket = accept(server_socket, (struct sockaddr *)&client_addr,
                             &client_addr_len);
     if (new_socket < 0) {
@@ -562,10 +599,12 @@ esp_err_t rtsp_server_start(void) {
     }
   }
 
+#ifdef CONFIG_AIRPLAY_CLASSIC
   // Parsing the key and deriving the first blinding pair costs the best part
   // of a second; a sender waiting on its OPTIONS response gives up before
   // that. Do it before the listener exists so it cannot land mid-request.
   rsa_init();
+#endif
 
   BaseType_t task_ret =
       xTaskCreate(server_task, "rtsp_server", SERVER_STACK_SIZE, NULL, 5,

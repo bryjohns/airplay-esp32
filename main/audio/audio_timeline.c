@@ -11,6 +11,9 @@
 #include "esp_log.h"
 #include "freertos/task.h"
 
+#include "audio_decode_worker.h"
+#include "pcm_pack.h"
+
 static const char *TAG = "audio_timeline";
 
 static inline int32_t rtp_diff(uint32_t a, uint32_t b) {
@@ -19,6 +22,100 @@ static inline int32_t rtp_diff(uint32_t a, uint32_t b) {
 
 static inline int16_t *slot_pcm(const audio_timeline_t *t, uint16_t index) {
   return &t->pcm_pool[(size_t)index * t->slot_pcm_samples];
+}
+
+#define PACKED_BLOCKS     272U
+#define PACKED_BLOCKS_MIN 256U // 2 s, which is what a sender sends ahead
+/* Packed blocks live in small slabs, as no large part of the heap is free. */
+#define SLAB_SLOTS 4U
+#define SLAB_BYTES (SLAB_SLOTS * PCM_PACK_BYTES)
+#define SLABS      (PACKED_BLOCKS / SLAB_SLOTS)
+/* Left for the stream's tasks, Wi-Fi bursts and the control connection. */
+#define PACKED_HEAP_RESERVE (40U * 1024U)
+
+struct audio_timeline_packed {
+  audio_timeline_desc_t desc[PACKED_BLOCKS];
+  audio_timeline_desc_t *pcm_desc; // of the PCM pool
+  uint8_t *slab[SLABS];
+  uint16_t slabs;
+  uint16_t slabs_borrowed; // come first; the rest are from the heap
+  pcm_packer_t packer;
+  pcm_unpacker_t unpacker;
+  bool unpacked_valid;
+  uint32_t unpacked_epoch;
+  uint32_t unpacked_rtp;
+};
+
+/* A constant NULL with PSRAM, which leaves the packing out of the build. */
+static inline struct audio_timeline_packed *
+packed_of(const audio_timeline_t *t) {
+  return AUDIO_TIMELINE_PACKED ? t->packed : NULL;
+}
+
+static inline uint8_t *slot_packed(const struct audio_timeline_packed *p,
+                                   uint16_t index) {
+  return &p->slab[index / SLAB_SLOTS][(index % SLAB_SLOTS) * PCM_PACK_BYTES];
+}
+
+static void packed_free(struct audio_timeline_packed *p) {
+  for (uint16_t i = p->slabs_borrowed; i < p->slabs; ++i) {
+    free(p->slab[i]);
+  }
+  free(p);
+  audio_decode_ring_return();
+}
+
+static void packed_borrow(struct audio_timeline_packed *p, void *block,
+                          size_t bytes) {
+  for (uint8_t *slab = block; block && bytes >= SLAB_BYTES && p->slabs < SLABS;
+       slab += SLAB_BYTES, bytes -= SLAB_BYTES) {
+    p->slab[p->slabs++] = slab;
+    p->slabs_borrowed++;
+  }
+}
+
+/* Room comes from the PCM pool and the ring of a buffered stream, which a
+ * realtime one does not use, and then from the heap. */
+static struct audio_timeline_packed *packed_new(audio_timeline_t *t) {
+  size_t ring_bytes = 0U;
+  uint8_t *ring = audio_decode_ring_borrow(&ring_bytes);
+  struct audio_timeline_packed *p = calloc(1, sizeof(*p));
+  if (!p) {
+    audio_decode_ring_return();
+    return NULL;
+  }
+  packed_borrow(p, ring, ring_bytes);
+  packed_borrow(p, t->pcm_pool, t->pool_pcm_samples * sizeof(int16_t));
+  while (p->slabs < SLABS && heap_caps_get_free_size(MALLOC_CAP_8BIT) >
+                                 PACKED_HEAP_RESERVE + SLAB_BYTES) {
+    uint8_t *slab = malloc(SLAB_BYTES);
+    if (!slab) {
+      break;
+    }
+    p->slab[p->slabs++] = slab;
+  }
+  ESP_LOGI(TAG, "%u packed blocks, %u bytes left",
+           (unsigned)(p->slabs * SLAB_SLOTS),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+  if (p->slabs * SLAB_SLOTS < PACKED_BLOCKS_MIN) {
+    ESP_LOGE(TAG, "not enough memory for a realtime stream");
+    packed_free(p);
+    return NULL;
+  }
+  return p;
+}
+
+static const int16_t *slot_unpacked(struct audio_timeline_packed *p,
+                                    uint16_t index, uint32_t epoch,
+                                    uint32_t rtp_start) {
+  if (!p->unpacked_valid || p->unpacked_epoch != epoch ||
+      p->unpacked_rtp != rtp_start) {
+    pcm_unpack(&p->unpacker, slot_packed(p, index));
+    p->unpacked_valid = true;
+    p->unpacked_epoch = epoch;
+    p->unpacked_rtp = rtp_start;
+  }
+  return p->unpacker.pcm;
 }
 
 /* Each valid frame start advances by exactly `frame_samples` RTP samples, so
@@ -233,7 +330,7 @@ bool audio_timeline_set_frame_samples(audio_timeline_t *t,
     return false;
   }
   const uint32_t slot_pcm_samples = frame_samples * AUDIO_V2_MAX_CHANNELS;
-  const size_t slots = t->pool_pcm_samples / slot_pcm_samples;
+  size_t slots = t->pool_pcm_samples / slot_pcm_samples;
   if (slots == 0U || slots > t->max_capacity) {
     return false;
   }
@@ -259,6 +356,22 @@ bool audio_timeline_set_frame_samples(audio_timeline_t *t,
   if (!idle) {
     ESP_LOGW(TAG, "re-cut to frame=%" PRIu32 " with copies still in flight",
              frame_samples);
+    if (AUDIO_TIMELINE_PACKED) {
+      return false; // the memory itself changes hands below
+    }
+  }
+
+  struct audio_timeline_packed *const old = packed_of(t);
+  struct audio_timeline_packed *packed = NULL;
+  audio_timeline_desc_t *desc = old ? old->pcm_desc : t->desc;
+  if (AUDIO_TIMELINE_PACKED && frame_samples == PCM_PACK_SAMPLES) {
+    packed = packed_new(t);
+    if (!packed) {
+      return false;
+    }
+    packed->pcm_desc = desc;
+    desc = packed->desc;
+    slots = packed->slabs * SLAB_SLOTS;
   }
 
   portENTER_CRITICAL(&t->lock);
@@ -266,12 +379,19 @@ bool audio_timeline_set_frame_samples(audio_timeline_t *t,
    * the slot count exposes stale flags above it, and shrinking it strands any
    * writer above the new one.  Both are safe to drop here because commit() and
    * cancel() no-op once `writing` is clear. */
-  memset(t->desc, 0, (size_t)t->max_capacity * sizeof(*t->desc));
+  if (!packed) {
+    memset(desc, 0, (size_t)t->max_capacity * sizeof(*desc));
+  }
+  t->desc = desc;
+  t->packed = packed;
   t->writing_count = 0U;
   t->frame_samples = frame_samples;
   t->slot_pcm_samples = slot_pcm_samples;
   t->capacity = (uint16_t)slots;
   portEXIT_CRITICAL(&t->lock);
+  if (old) {
+    packed_free(old);
+  }
   return true;
 }
 
@@ -469,10 +589,29 @@ bool audio_timeline_reserve(audio_timeline_t *t, uint32_t epoch,
 
   reservation->slot_index = idx;
   reservation->valid = true;
-  *pcm_out = slot_pcm(t, idx);
+  struct audio_timeline_packed *const packed = packed_of(t);
+  *pcm_out = packed ? packed->packer.pcm : slot_pcm(t, idx);
 
   portEXIT_CRITICAL(&t->lock);
   return true;
+}
+
+void audio_timeline_store(audio_timeline_t *t,
+                          const audio_timeline_reservation_t *reservation) {
+  struct audio_timeline_packed *const packed = packed_of(t);
+  if (!packed || !reservation->valid) {
+    return;
+  }
+  uint8_t *const out = slot_packed(packed, reservation->slot_index);
+  if (t->hurry) {
+    pcm_pack_quick(&packed->packer, out);
+  } else {
+    pcm_pack(&packed->packer, out);
+  }
+}
+
+void audio_timeline_set_hurry(audio_timeline_t *t, bool hurry) {
+  t->hurry = hurry;
 }
 
 bool audio_timeline_commit(audio_timeline_t *t,
@@ -641,6 +780,12 @@ size_t audio_timeline_read(audio_timeline_t *t, uint32_t epoch, uint32_t start,
       break;
     }
 
+    /* Without this a packet that came too late keeps its slot, and blocks
+     * every later one that falls on it. */
+    t->playback_floor_valid = true;
+    t->playback_floor_epoch = epoch;
+    t->playback_floor_rtp = start;
+
     block_start = block_start_for_cursor(t, cursor);
     index = ready_index_for_start(t, epoch, block_start);
 
@@ -678,7 +823,11 @@ size_t audio_timeline_read(audio_timeline_t *t, uint32_t epoch, uint32_t start,
 
     /* Phase 2: the PSRAM copy runs with interrupts enabled.  The slot is
      * pinned by `reading`, so no producer can recycle it underneath us. */
-    memcpy(&out[produced * channels], &slot_pcm(t, index)[off * channels],
+    struct audio_timeline_packed *const packed = packed_of(t);
+    const int16_t *const src =
+        packed ? slot_unpacked(packed, index, epoch, block_start)
+               : slot_pcm(t, index);
+    memcpy(&out[produced * channels], &src[off * channels],
            n * channels * sizeof(int16_t));
 
     /* Phase 3: release ownership and retire the block once fully consumed. */

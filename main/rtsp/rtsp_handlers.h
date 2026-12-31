@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "sdkconfig.h"
 #include "esp_err.h"
 
 #include "rtsp_conn.h"
@@ -32,7 +33,11 @@ uint64_t airplay_features(void);
 // to cross the link before the new track arrives.  Under BT coexistence the
 // link only manages ~0.6 Mbit/s, so 1 MB (5.9 s) cost ~2 s of pure drain per
 // seek.  512 KB (~3 s) still exceeds the ring's observed steady-state fill.
+#ifdef CONFIG_SPIRAM
 #define AP2_AUDIO_BUFFER_SIZE (512 * 1024)
+#else
+#define AP2_AUDIO_BUFFER_SIZE (80 * 1024)
+#endif
 
 // Realtime (type 96) is paced over UDP and never queues ahead on the sender, so
 // none of the above applies to it.  Kept at the original advertisement.

@@ -171,10 +171,14 @@ void mdns_airplay_init(void) {
     // can be supplied via SDP rsaaeskey: at ANNOUNCE time.
     mdns_txt_item_t raop_txt[] = {
         {"am", AIRPLAY_MODEL},
-        {"cn", "0,1,2,3"},              // Audio codecs: PCM, ALAC, AAC, AAC-ELD
-        {"da", "true"},                 // Digest auth
-        {"ek", "1"},                    // Encryption key available (RSA)
-        {"et", "0,1,3,5"},              // Encryption types
+        {"cn", "0,1,2,3"}, // Audio codecs: PCM, ALAC, AAC, AAC-ELD
+        {"da", "true"},    // Digest auth
+#ifdef CONFIG_AIRPLAY_CLASSIC
+        {"ek", "1"},       // Encryption key available (RSA)
+        {"et", "0,1,3,5"}, // Encryption types
+#else
+        {"et", "0,3,5"}, // No RSA, so classic-only senders skip this speaker
+#endif
         {"ft", features_str},           // Features (same as airplay)
         {"md", AIRPLAY_METADATA_TYPES}, // Metadata types
         {"pk", pk_str},                 // Public key

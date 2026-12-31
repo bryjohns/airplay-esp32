@@ -10,6 +10,7 @@
 #include "esp_log.h"
 
 #include "alac_magic_cookie.h"
+#include "alac_stereo16.h"
 #include "decoder/impl/esp_aac_dec.h"
 #include "decoder/impl/esp_alac_dec.h"
 #include "esp_audio_dec.h"
@@ -27,7 +28,8 @@ typedef enum {
 struct audio_decoder {
   audio_decoder_kind_t kind;
   audio_format_t format;
-  void *alac_decoder;
+  alac_stereo16_t *alac_stereo16; // NULL when the format does not suit it
+  void *alac_decoder;             // opened when the one above cannot decode
   void *aac_decoder;
   uint8_t alac_magic_cookie[ALAC_MAGIC_COOKIE_SIZE];
   uint8_t *aac_frame_buffer;
@@ -101,6 +103,36 @@ static void build_adts_header(uint8_t *header, size_t frame_len,
   header[6] = 0xFC;
 }
 
+static alac_stereo16_t *alac_stereo16_open(const uint8_t *cookie) {
+  const uint32_t frames = (uint32_t)cookie[0] << 24 |
+                          (uint32_t)cookie[1] << 16 | (uint32_t)cookie[2] << 8 |
+                          cookie[3];
+  if (frames != ALAC_STEREO16_SAMPLES || cookie[5] != 16 || cookie[9] != 2 ||
+      cookie[8] == 0 || cookie[8] > 16) {
+    return NULL;
+  }
+  alac_stereo16_t *d = malloc(sizeof(*d));
+  if (d) {
+    d->pb = cookie[6];
+    d->mb = cookie[7];
+    d->kb = cookie[8];
+  }
+  return d;
+}
+
+static bool alac_library_open(audio_decoder_t *decoder) {
+  esp_alac_dec_cfg_t alac_cfg = {.codec_spec_info = decoder->alac_magic_cookie,
+                                 .spec_info_len = ALAC_MAGIC_COOKIE_SIZE};
+  esp_audio_err_t err =
+      esp_alac_dec_open(&alac_cfg, sizeof(alac_cfg), &decoder->alac_decoder);
+  if (err != ESP_AUDIO_ERR_OK) {
+    ESP_LOGE(TAG, "Failed to open ALAC decoder: %d", err);
+    decoder->alac_decoder = NULL;
+    return false;
+  }
+  return true;
+}
+
 audio_decoder_t *audio_decoder_create(const audio_decoder_config_t *config) {
   if (!config) {
     return NULL;
@@ -116,16 +148,8 @@ audio_decoder_t *audio_decoder_create(const audio_decoder_config_t *config) {
   if (codec_is_alac(config->format.codec)) {
     decoder->kind = AUDIO_DECODER_ALAC;
     build_alac_magic_cookie(decoder->alac_magic_cookie, &config->format);
-
-    esp_alac_dec_cfg_t alac_cfg = {.codec_spec_info =
-                                       decoder->alac_magic_cookie,
-                                   .spec_info_len = ALAC_MAGIC_COOKIE_SIZE};
-
-    esp_audio_err_t err =
-        esp_alac_dec_open(&alac_cfg, sizeof(alac_cfg), &decoder->alac_decoder);
-    if (err != ESP_AUDIO_ERR_OK) {
-      ESP_LOGE(TAG, "Failed to open ALAC decoder: %d", err);
-      decoder->alac_decoder = NULL;
+    decoder->alac_stereo16 = alac_stereo16_open(decoder->alac_magic_cookie);
+    if (!decoder->alac_stereo16 && !alac_library_open(decoder)) {
       decoder->kind = AUDIO_DECODER_NONE;
     }
   } else if (codec_is_aac(config->format.codec)) {
@@ -160,6 +184,8 @@ void audio_decoder_destroy(audio_decoder_t *decoder) {
   if (!decoder) {
     return;
   }
+
+  free(decoder->alac_stereo16);
 
   if (decoder->alac_decoder) {
     esp_alac_dec_close(decoder->alac_decoder);
@@ -211,7 +237,18 @@ int audio_decoder_decode(audio_decoder_t *decoder, const uint8_t *input,
   }
 
   if (decoder->kind == AUDIO_DECODER_ALAC) {
-    if (!decoder->alac_decoder) {
+    if (decoder->alac_stereo16 && ((uintptr_t)output & 3U) == 0U &&
+        output_capacity_samples >= ALAC_STEREO16_SAMPLES) {
+      const int decoded = alac_stereo16_decode(decoder->alac_stereo16, input,
+                                               input_len, output);
+      if (decoded != ALAC_STEREO16_OTHER) {
+        if (info) {
+          info->channels = 2;
+        }
+        return decoded;
+      }
+    }
+    if (!decoder->alac_decoder && !alac_library_open(decoder)) {
       return -1;
     }
 

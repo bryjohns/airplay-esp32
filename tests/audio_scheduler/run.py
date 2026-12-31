@@ -19,7 +19,7 @@ ROOT = HERE.parents[1]
 # audio_scheduler.c itself and stands in for the timeline and clock map.
 SHIMS = (
     "esp_err.h", "esp_timer.h", "freertos/FreeRTOS.h",
-    "freertos/portmacro.h", "freertos/semphr.h",
+    "freertos/portmacro.h", "freertos/semphr.h", "sdkconfig.h",
 )
 
 with tempfile.TemporaryDirectory(prefix="audio-scheduler-tests-") as temporary:

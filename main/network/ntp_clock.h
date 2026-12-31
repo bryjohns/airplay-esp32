@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "sdkconfig.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -13,6 +15,8 @@
  * Sends timing requests to the sender and calculates clock offset from
  * responses. Based on shairport-sync's timing implementation.
  */
+
+#ifdef CONFIG_AIRPLAY_CLASSIC
 
 /**
  * Start NTP timing client.
@@ -39,3 +43,16 @@ bool ntp_clock_is_locked(void);
  * remote_time = local_time + offset
  */
 int64_t ntp_clock_get_offset_ns(void);
+
+#else
+
+static inline void ntp_clock_stop(void) {
+}
+static inline bool ntp_clock_is_locked(void) {
+  return false;
+}
+static inline int64_t ntp_clock_get_offset_ns(void) {
+  return 0;
+}
+
+#endif

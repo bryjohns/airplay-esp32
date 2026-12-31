@@ -9,6 +9,7 @@
 #include "dac.h"
 #include "led.h"
 #include "settings.h"
+#include "volume16.h"
 #include "driver/i2s_std.h"
 #include "driver/gpio.h"
 #include "esp_attr.h"
@@ -217,19 +218,41 @@ static inline int32_t volume_step(int32_t target) {
 #endif
 
 #ifndef CONFIG_I2S_32BIT_OUTPUT
-static void apply_volume(int16_t *buf, size_t frames, int32_t target) {
 #ifndef CONFIG_DAC_CONTROLS_VOLUME
+static bool channel_silent(const int16_t *buf, size_t frames, int ch) {
+  for (size_t i = 0; i < frames; i++) {
+    if (buf[2 * i + ch] != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void apply_volume(int16_t *buf, size_t frames, int32_t target) {
+  static volume16_t shaper[2];
+  const bool settled = volume_cur_q15 == target;
+  if (settled && target == 32768) {
+    return;
+  }
+  for (int ch = 0; ch < 2; ch++) {
+    // Else the last errors go round for ever as a faint tone.
+    if ((settled && target == 0) || channel_silent(buf, frames, ch)) {
+      shaper[ch] = (volume16_t){0};
+    }
+  }
   for (size_t i = 0; i < frames * 2; i += 2) {
     const int32_t gain = volume_step(target);
-    buf[i] = (int16_t)(((int32_t)buf[i] * gain) >> 15);
-    buf[i + 1] = (int16_t)(((int32_t)buf[i + 1] * gain) >> 15);
+    buf[i] = volume16_sample(&shaper[0], buf[i], gain);
+    buf[i + 1] = volume16_sample(&shaper[1], buf[i + 1], gain);
   }
+}
 #else
+static void apply_volume(int16_t *buf, size_t frames, int32_t target) {
   (void)buf;
   (void)frames;
   (void)target;
-#endif
 }
+#endif
 
 #ifdef CONFIG_AUDIO_EQ
 static inline int16_t to_pcm16(float v) {

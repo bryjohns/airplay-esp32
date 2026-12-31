@@ -15,6 +15,22 @@
 void wifi_init_apsta(const char *ap_ssid, const char *ap_password);
 
 /**
+ * ESP32-C3 only: join the saved network, without a set-up hotspot, and keep
+ * retrying for as long as the device runs.
+ * @return false if no network has been saved
+ */
+bool wifi_start_sta(void);
+
+typedef struct {
+  int rssi; // dBm, 0 when not connected
+  int channel;
+  uint32_t drops; // connections lost since start-up
+} wifi_health_t;
+
+/** ESP32-C3 only. */
+void wifi_get_health(wifi_health_t *out);
+
+/**
  * Block until WiFi is connected and has an IP address
  * @param timeout_ms Timeout in milliseconds (0 = wait forever)
  * @return true if connected, false if timeout
