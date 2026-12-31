@@ -28,9 +28,8 @@ Tested on an ESP32-C3 SuperMini with a PCM5102 DAC and an iPhone:
 
 Not tested yet, or known to be missing:
 
-- **Several speakers at once.** AirPlay 2 groups are built in, but version 0.4.3 plays 10 to 35 ms late, and the amount
-  changes at every power-on. You would hear that next to another speaker. The next version brings it to 1 or 2 ms,
-  measured on one speaker against the sender's clock. Two of these speakers, or one with a HomePod, are still untested.
+- **Several speakers at once.** AirPlay 2 groups are built in. A speaker plays within 2 ms of the sender's clock,
+  measured on one speaker at several power-ons. Two of these speakers, or one with a HomePod, are still untested.
 - **Android.** Android phones have no AirPlay of their own.
 - **Other boards.** Only the C3 board above is tested. The code for ESP32, S2, S3, C5 and P4 boards with PSRAM is the
   original project's and is only compiled here. Use
