@@ -23,12 +23,11 @@ in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Branches
 
-**Open pull requests against `staging`, not `main`.**
+Open pull requests against `main`. It is what the next release is built from, and speakers install releases by
+themselves, so say on which board you tried your change.
 
-`staging` is the integration branch. Every push to it replaces the rolling `beta`
-pre-release, so merged work is immediately installable from the browser installer and can
-be tried on hardware before it reaches anyone running a release. `main` carries stable
-releases and moves only when a version is tagged.
+Changes that have nothing to do with the ESP32-C3 usually belong in the
+[original project](https://github.com/rbouteiller/airplay-esp32), where more people can use them.
 
 ## Formatting
 

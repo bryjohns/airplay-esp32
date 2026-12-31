@@ -1,18 +1,45 @@
 # airplay-esp32
 
-AirPlay 2 speakers from cheap ESP32 boards. This project is based on
-[rbouteiller/airplay-esp32](https://github.com/rbouteiller/airplay-esp32) and makes it run on boards **without
-extra memory (PSRAM)**, starting with the ESP32-C3. The goal is a speaker that anyone can set up from a phone,
-that plays in sync with other AirPlay speakers, and that keeps itself up to date.
+[![Latest release](https://img.shields.io/github/v/release/bryjohns/airplay-esp32)](https://github.com/bryjohns/airplay-esp32/releases/latest)
+[![CI](https://github.com/bryjohns/airplay-esp32/actions/workflows/ci.yml/badge.svg)](https://github.com/bryjohns/airplay-esp32/actions/workflows/ci.yml)
 
-| Board | State |
+Turn a cheap ESP32-C3 board and a small DAC into an AirPlay 2 speaker. Give it to someone, and they set it up from
+their phone: no app, no account, no computer.
+
+- **AirPlay 2 without PSRAM.** Every other ESP32 project we found needs a board with extra memory for AirPlay 2. This
+  one fits in the 400 KB of an ESP32-C3. [How?](#how-it-fits-without-psram)
+- **Set up from a phone.** The speaker makes its own Wi-Fi network and opens a page to name it and choose your Wi-Fi.
+- **Updates itself.** Releases are signed, never installed while music plays, and undone if they do not start.
+- **Keeps playing on poor Wi-Fi.** It asks again for lost packets and catches up after short dropouts.
+
+This project is based on [rbouteiller/airplay-esp32](https://github.com/rbouteiller/airplay-esp32), which does much
+more on boards that have PSRAM: Bluetooth, displays, equalizers, and many ready-made amplifier boards. If you have
+such a board, start there.
+
+## What works
+
+Tested on an ESP32-C3 SuperMini with a PCM5102 DAC and an iPhone:
+
+| | |
 | --- | --- |
-| ESP32-C3 "SuperMini" with a PCM5102 DAC | Works. Installs, sets up and updates as described here |
-| ESP32, S2, S3, C5 and P4 boards with PSRAM | The original project's code, still here. Use [its instructions](https://github.com/rbouteiller/airplay-esp32#quick-start) |
+| Apps | Spotify, Pandora, Amazon Music, Plexamp |
+| Formats | ALAC and AAC, 44.1 kHz, 16-bit stereo |
+| Setup, renaming, automatic updates | Work |
+
+Not tested yet, or known to be missing:
+
+- **Several speakers at once.** AirPlay 2 groups are built in, but version 0.4.3 plays 10 to 35 ms late, and the amount
+  changes at every power-on. You would hear that next to another speaker. The next version brings it to 1 or 2 ms,
+  measured on one speaker against the sender's clock. Two of these speakers, or one with a HomePod, are still untested.
+- **Android.** Android phones have no AirPlay of their own.
+- **Other boards.** Only the C3 board above is tested. The code for ESP32, S2, S3, C5 and P4 boards with PSRAM is the
+  original project's and is only compiled here. Use
+  [its instructions](https://github.com/rbouteiller/airplay-esp32#quick-start). The pages in `docs/` are also from the
+  original project and do not cover the C3.
 
 ## Build a speaker
 
-You need an ESP32-C3 SuperMini, a purple GY-PCM5102 board, and an amplifier or powered speakers.
+You need an ESP32-C3 SuperMini, a purple GY-PCM5102 board, six short wires, and an amplifier or powered speakers.
 
 | GY-PCM5102 | ESP32-C3 |
 | --- | --- |
@@ -22,6 +49,12 @@ You need an ESP32-C3 SuperMini, a purple GY-PCM5102 board, and an amplifier or p
 | DIN | 6 |
 | BCK | 7 |
 | SCK | G |
+
+On the back of the purple board, the solder bridges must be set to **1 L, 2 L, 3 H, 4 L**. Many boards come without
+them, and then stay silent.
+
+Connect the DAC's headphone jack to a **line** or **AUX** input. A microphone input is far too sensitive and distorts
+from about half volume.
 
 Install the newest firmware over USB. This erases the board:
 
@@ -48,11 +81,29 @@ Nothing about you or your music is sent.
 
 If you build your own version, change `RELEASES` and `RELEASE_KEY` in `main/network/update_online_c3.c`.
 
+## How it fits without PSRAM
+
+An iPhone sends music in one of two ways. Some apps send it ahead of time as AAC. The speaker keeps it compressed and
+unpacks only the next tenth of a second.
+
+Other apps send it live as ALAC, two seconds ahead, one packet every 8 ms. Two seconds of unpacked sound is about 350 KB,
+nearly all the memory the chip has. So the speaker decodes each packet, packs it again to about 30% of its size, and
+unpacks it just before it plays. A decoder written for this chip is fast enough to do all that and still catch up after
+a dropout.
+
+The two ways never run together, so they take turns using the same memory. The code is in
+[`main/audio`](main/audio): `pcm_pack.c`, `alac_stereo16.c` and `audio_timeline.c`.
+
 ## Build from source
 
 With ESP-IDF 6.1 or newer: `git clone --recursive`, then `c3/build.sh`. The tools for developing and testing are
 described in [c3/README.md](c3/README.md). The classic AirPlay protocol is left out of the C3 build to save memory;
 `CONFIG_AIRPLAY_CLASSIC=y` brings it back.
+
+## Problems and ideas
+
+Please [open an issue](https://github.com/bryjohns/airplay-esp32/issues). Say which phone, app and version you use, and
+what you heard. A log helps most: connect the speaker to a computer over USB and run `c3/serial_log.py`.
 
 ## Credits and license
 
