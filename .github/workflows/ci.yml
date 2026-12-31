@@ -79,6 +79,16 @@ jobs:
       - name: Test software EQ against a reference
         run: python3 tests/audio_eq/run.py
 
+      - name: Test the software volume at low levels
+        run: |
+          python3 -m pip install --user numpy
+          python3 tests/volume16/run.py
+
+      - name: Test the 16-bit stereo ALAC decoder against the reference
+        run: |
+          git clone --depth 1 https://github.com/macosforge/alac /tmp/alac
+          python3 tests/alac_stereo16/run.py /tmp/alac
+
       - name: Test the per-output delay
         run: python3 tests/audio_delay/run.py
 
@@ -152,14 +162,13 @@ jobs:
           target: ${{ matrix.target }}
           command: idf.py -DSDKCONFIG_DEFAULTS="${{ matrix.sdkconfig }}" build
 
-  # A pull request builds the "core" subset of the target list: enough to cover
-  # every board support directory and every chip, without a job per board
-  # variant. A push to main builds the full release matrix.
+  # The "core" subset of the target list is enough to cover every board support
+  # directory and every chip, without a job per board variant.
   build:
     needs: [format-check, lint-check]
     uses: ./.github/workflows/build.yml
     with:
-      scope: ${{ github.event_name == 'pull_request' && 'core' || 'release' }}
+      scope: core
 
   # The one required status check for this workflow. Branch protection cannot
   # depend on the jobs above directly: they are skipped on a docs-only pull

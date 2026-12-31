@@ -58,6 +58,7 @@ if(CONFIG_IDF_TARGET_ESP32C3)
          "network/log_stream.c" "network/wifi.c"
          "led.c" "buttons.c")
     list(APPEND SRC_FILES "main_c3.c" "network/wifi_c3.c" "network/update_c3.c"
+         "network/update_online_c3.c"
          "network/wifi_setup_c3.c" "c3_stubs.c")
     set(EMBEDDED "network/wifi_setup.html")
     set_source_files_properties("audio/rtp_resend.c" PROPERTIES

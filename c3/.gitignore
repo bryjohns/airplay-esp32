@@ -1,0 +1,4 @@
+firmware/
+*.key
+speakers.json
+__pycache__/

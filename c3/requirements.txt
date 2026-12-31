@@ -1,0 +1,5 @@
+cryptography
+esp-idf-nvs-partition-gen
+esptool
+numpy
+pyserial

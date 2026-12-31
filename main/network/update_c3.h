@@ -4,6 +4,8 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #include "sdkconfig.h"
 
@@ -12,7 +14,22 @@
 /** Start the rollback clock if this is the first boot of a new version. */
 void update_c3_boot_check(void);
 
+/** Whether an update is being installed. */
 bool update_c3_active(void);
+
+/** Only one update may run: false if there is one already. */
+bool update_c3_claim(void);
+void update_c3_release(void);
+
+/** Reads up to len bytes of an image. 0 or less gives up. */
+typedef int (*update_c3_read_t)(void *from, uint8_t *buf, size_t len);
+
+/** Install an image, for the next start. Returns NULL, or what went wrong. */
+const char *update_c3_write(uint32_t size, const uint8_t sha256[32],
+                            update_c3_read_t read, void *from);
+
+/** Call often: once a day it looks for a newer release, and installs it. */
+void update_c3_look_online(void);
 
 /** Accept updates. A new version that gets this far is kept. */
 void update_c3_open(void);

@@ -1,118 +1,67 @@
-<div align="center">
+# airplay-esp32
 
-<img src="docs/assets/logo_airplay_esp32.png" alt="AirPlay ESP32" width="400">
+AirPlay 2 speakers from cheap ESP32 boards. This project is based on
+[rbouteiller/airplay-esp32](https://github.com/rbouteiller/airplay-esp32) and makes it run on boards **without
+extra memory (PSRAM)**, starting with the ESP32-C3. The goal is a speaker that anyone can set up from a phone,
+that plays in sync with other AirPlay speakers, and that keeps itself up to date.
 
-# ESP32 AirPlay 2 Receiver
-
-**Stream music from your Apple devices — or from any phone over Bluetooth — to any speaker for about $10**
-
-[![GitHub stars](https://img.shields.io/github/stars/rbouteiller/airplay-esp32?style=flat-square)](https://github.com/rbouteiller/airplay-esp32/stargazers)
-[![GitHub forks](https://img.shields.io/github/forks/rbouteiller/airplay-esp32?style=flat-square)](https://github.com/rbouteiller/airplay-esp32/network)
-[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
-[![ESP-IDF](https://img.shields.io/badge/ESP--IDF-v6.1+-red?style=flat-square)](https://docs.espressif.com/projects/esp-idf/)
-[![Platform](https://img.shields.io/badge/platform-ESP32%20%7C%20S2%20%7C%20S3%20%7C%20C5-green?style=flat-square)](https://www.espressif.com/en/products/socs)
-
-### [Documentation](https://rbouteiller.github.io/airplay-esp32/) · [Install from your browser](https://rbouteiller.github.io/airplay-esp32/getting-started/flashing/) · [Troubleshooting](https://rbouteiller.github.io/airplay-esp32/troubleshooting/)
-
-</div>
-
----
-
-## What is this?
-
-This turns a cheap ESP32 board into a wireless AirPlay 2 speaker. Plug it into any
-amplifier or powered speakers and it shows up on your iPhone, iPad or Mac just like a
-HomePod or an AirPlay TV.
-
-Works with **ESP32**, **ESP32-S2**, **ESP32-S3** and **ESP32-C5** chips, including the
-[SqueezeAMP](https://github.com/philippe44/SqueezeAMP) (ESP32 + TAS5756) and
-[Esparagus Audio Brick](https://sonocotta.com/espragus-audio-brick/) (ESP32 + TAS5825M)
-boards, which have amplifiers built in.
-
-ESP32-based boards also support **Bluetooth A2DP**, so anything that can pair with a
-Bluetooth speaker can play to them when AirPlay is idle. The Esparagus Audio Brick
-additionally supports **wired Ethernet** through an optional W5500 module.
-
-**No cloud. No app. Just tap and play.**
-
-## Quick start
-
-The fastest route is the browser installer — no toolchain, no command line:
-
-**[→ Install from your browser](https://rbouteiller.github.io/airplay-esp32/getting-started/flashing/)**
-
-Building from parts instead? You need an ESP32-S3 dev board, a PCM5102A DAC and a female
-pin header, roughly $10 total, and no soldering. See the
-[getting started guide](https://rbouteiller.github.io/airplay-esp32/getting-started/).
-
-Building from source:
-
-```bash
-git clone --recursive https://github.com/rbouteiller/airplay-esp32
-cd airplay-esp32
-pio run -e esp32s3 -t upload
-pio run -e esp32s3 -t uploadfs   # required — writes the web UI to SPIFFS
-```
-
-## Features
-
-- **AirPlay 2** — appears natively in Control Center and every AirPlay-capable app
-- **ALAC and AAC decoding** — live streaming (Siri, calls) and music playback
-- **Multi-room** — PTP-based timing for synchronised playback
-- **Bluetooth A2DP** — receive audio from phones and tablets (ESP32 boards only)
-- **W5500 Ethernet** — wired networking with automatic WiFi failover
-- **Web configuration** and **OTA updates** — USB is only needed for the first flash
-- **48 kHz output** — optional 44.1 → 48 kHz conversion via a sinc resampler
-- **Displays** — optional OLED or 320×170 colour TFT with track metadata
-- **Hardware buttons** — optional play/pause, volume and track skip
-
-Audio only, one speaker per board, and a decent WiFi signal is required.
-
-## Documentation
-
-| | |
+| Board | State |
 | --- | --- |
-| [Getting started](https://rbouteiller.github.io/airplay-esp32/getting-started/) | Shopping list, assembly, flashing, first boot |
-| [Supported boards](https://rbouteiller.github.io/airplay-esp32/boards/) | SqueezeAMP, Esparagus Audio Brick, XIAO ESP32-C5, custom boards |
-| [Features](https://rbouteiller.github.io/airplay-esp32/features/bluetooth/) | Bluetooth, Ethernet, displays, buttons, AirPlay tuning |
-| [Reference](https://rbouteiller.github.io/airplay-esp32/reference/build-environments/) | Build environments, SPIFFS, OTA, architecture |
-| [Troubleshooting](https://rbouteiller.github.io/airplay-esp32/troubleshooting/) | No sound, no setup WiFi, dropouts, build errors |
+| ESP32-C3 "SuperMini" with a PCM5102 DAC | Works. Installs, sets up and updates as described here |
+| ESP32, S2, S3, C5 and P4 boards with PSRAM | The original project's code, still here. Use [its instructions](https://github.com/rbouteiller/airplay-esp32#quick-start) |
 
-## Contributing
+## Build a speaker
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the
-[contributing guide](https://rbouteiller.github.io/airplay-esp32/contributing/).
-Documentation lives in [`docs/`](docs/) and is built with [Zensical](https://zensical.org/)
-— every page on the site has an edit link that takes you straight to the GitHub editor.
+You need an ESP32-C3 SuperMini, a purple GY-PCM5102 board, and an amplifier or powered speakers.
 
-## Acknowledgements
+| GY-PCM5102 | ESP32-C3 |
+| --- | --- |
+| VIN | 5V |
+| GND | G |
+| LCK | 5 |
+| DIN | 6 |
+| BCK | 7 |
+| SCK | G |
 
-- [Shairport Sync](https://github.com/mikebrady/shairport-sync) — the reference AirPlay implementation
-- [openairplay/airplay2-receiver](https://github.com/openairplay/airplay2-receiver) — Python AirPlay 2 implementation
-- [Espressif](https://github.com/espressif) — ESP-IDF framework and codec libraries
+Install the newest firmware over USB. This erases the board:
 
-## License
+1. Download `esp32c3-full.bin` from the [latest release](https://github.com/bryjohns/airplay-esp32/releases/latest).
+2. Run `pip install esptool`, then `esptool --chip esp32c3 write-flash 0x0 esp32c3-full.bin`.
+3. Unplug the board and plug it in again.
 
-Copyright © 2026 Rémi Bouteiller and the airplay-esp32 contributors.
+## Set it up from a phone
 
-This program is free software: you can redistribute it and/or modify it under the terms of
-the GNU General Public License as published by the Free Software Foundation, either
-version 3 of the License, or (at your option) any later version. It is distributed in the
-hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty
-of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the
-full text.
+1. Join the Wi-Fi network called **Speaker Setup** followed by four characters. A page opens. If it does not, go to
+   `http://192.168.4.1`.
+2. Name the speaker, choose your Wi-Fi and type its password. Only 2.4 GHz networks work.
+3. About 30 seconds later the speaker is in the AirPlay list.
 
-[LICENSE-EXCEPTION](LICENSE-EXCEPTION) grants the additional permission needed to link
-this firmware against Espressif's closed binary components — notably the `esp_audio_codec`
-ALAC and AAC decoders, whose license restricts use to Espressif chips. Without it, neither
-this project nor anyone downstream could ship a working binary.
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists the licenses of everything else
-that ends up in the firmware.
+If the speaker cannot join, the setup network comes back after about a minute, and the page says why. To change the
+Wi-Fi later, hold the BOOT button for 3 seconds and let go. The setup network has no password, so set speakers up
+where you trust the people nearby.
 
-Building a product on this? You may, including commercially, provided you release your
-source under the GPL as well.
+## Updates
 
-## Legal
+Once a day, while no phone is connected, the speaker asks GitHub for the latest release of this repository and
+installs it if it is newer. Releases are signed, and a version that does not start is replaced by the one before.
+Nothing about you or your music is sent.
 
-This is an independent project based on protocol analysis. Not affiliated with Apple Inc.
-Not guaranteed to work with future iOS or macOS versions. Provided as-is without warranty.
+If you build your own version, change `RELEASES` and `RELEASE_KEY` in `main/network/update_online_c3.c`.
+
+## Build from source
+
+With ESP-IDF 6.1 or newer: `git clone --recursive`, then `c3/build.sh`. The tools for developing and testing are
+described in [c3/README.md](c3/README.md). The classic AirPlay protocol is left out of the C3 build to save memory;
+`CONFIG_AIRPLAY_CLASSIC=y` brings it back.
+
+## Credits and license
+
+Copyright © 2026 Rémi Bouteiller and the airplay-esp32 contributors. The full history of the original project is in
+this repository. It builds on [Shairport Sync](https://github.com/mikebrady/shairport-sync) and
+[openairplay/airplay2-receiver](https://github.com/openairplay/airplay2-receiver).
+
+GPL-3.0-or-later, see [LICENSE](LICENSE), with an [exception](LICENSE-EXCEPTION) for Espressif's binary components.
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists the rest. If you give someone a speaker, the license entitles
+them to the source code: pointing them to this page is enough.
+
+Not affiliated with Apple. AirPlay is a trademark of Apple Inc.

@@ -55,10 +55,18 @@ typedef struct __attribute__((packed)) {
 static const char *TAG = "update";
 static int s_listen = -1;
 static esp_timer_handle_t s_rollback;
-static volatile bool s_active;
+static bool s_active;
 
 bool update_c3_active(void) {
-  return s_active;
+  return __atomic_load_n(&s_active, __ATOMIC_ACQUIRE);
+}
+
+bool update_c3_claim(void) {
+  return !__atomic_exchange_n(&s_active, true, __ATOMIC_ACQ_REL);
+}
+
+void update_c3_release(void) {
+  __atomic_store_n(&s_active, false, __ATOMIC_RELEASE);
 }
 
 static void roll_back(void *arg) {
@@ -136,9 +144,15 @@ static void say(int sock, const char *line) {
   send(sock, line, strlen(line), 0);
 }
 
-static const char *write_image(int sock, const update_request_t *req) {
+static int read_socket(void *from, uint8_t *buf, size_t len) {
+  return receive(*(const int *)from, buf, len,
+                 esp_timer_get_time() + STALL_TIMEOUT_US);
+}
+
+const char *update_c3_write(uint32_t size, const uint8_t sha256[32],
+                            update_c3_read_t read, void *from) {
   const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
-  size_t left = ntohl(req->what.size);
+  size_t left = size;
   uint8_t *buf = malloc(CHUNK);
   if (!buf) {
     return "out of memory";
@@ -148,14 +162,12 @@ static const char *write_image(int sock, const update_request_t *req) {
     free(buf);
     return "cannot open the spare slot";
   }
-  say(sock, "GO\n");
 
   crypto_hash_sha256_state sha;
   crypto_hash_sha256_init(&sha);
   const char *error = NULL;
   while (left > 0 && !error) {
-    const int n = receive(sock, buf, MIN(left, CHUNK),
-                          esp_timer_get_time() + STALL_TIMEOUT_US);
+    const int n = read(from, buf, MIN(left, CHUNK));
     if (n <= 0) {
       error = "connection lost";
     } else if (esp_ota_write(ota, buf, n) != ESP_OK) {
@@ -169,7 +181,7 @@ static const char *write_image(int sock, const update_request_t *req) {
 
   uint8_t digest[crypto_hash_sha256_BYTES];
   crypto_hash_sha256_final(&sha, digest);
-  if (!error && memcmp(digest, req->what.sha256, sizeof(digest)) != 0) {
+  if (!error && memcmp(digest, sha256, sizeof(digest)) != 0) {
     error = "the update arrived damaged";
   }
   if (error) {
@@ -235,10 +247,19 @@ static const char *serve(int sock, bool (*end_session)(void)) {
   if (audio_receiver_is_playing()) {
     return "playing";
   }
-  if (!end_session()) {
-    return "the phone is still connected, try again";
+  if (!update_c3_claim()) {
+    return "another update is running";
   }
-  return write_image(sock, &req);
+  const char *error = "the phone is still connected, try again";
+  if (end_session()) {
+    say(sock, "GO\n");
+    error = update_c3_write(ntohl(req.what.size), req.what.sha256, read_socket,
+                            &sock);
+  }
+  if (error) {
+    update_c3_release();
+  }
+  return error;
 }
 
 bool update_c3_wait(int rtsp_socket, bool (*end_session)(void)) {
@@ -257,9 +278,7 @@ bool update_c3_wait(int rtsp_socket, bool (*end_session)(void)) {
   if (sock < 0) {
     return true;
   }
-  s_active = true;
   const char *error = serve(sock, end_session);
-  s_active = error == NULL;
   if (error) {
     char line[80];
     snprintf(line, sizeof(line), "NO %s\n", error);

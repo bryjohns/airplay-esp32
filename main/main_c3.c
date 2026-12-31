@@ -95,6 +95,7 @@ static void log_status_forever(void) {
       restart_into_setup_if_held();
     }
     log_memory("running");
+    update_c3_look_online();
     float celsius;
     if (chip && temperature_sensor_get_celsius(chip, &celsius) == ESP_OK) {
       ESP_LOGI(TAG, "TEMP %d C", (int)(celsius + 0.5f));
