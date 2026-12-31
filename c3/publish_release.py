@@ -39,6 +39,7 @@ def main():
 
     version = (ROOT / "version.txt").read_text().strip()
     commit = run("git", "rev-parse", "HEAD")
+    run("git", "checkout", "dependencies.lock")  # a build writes its chip into it
     if run("git", "status", "--porcelain"):
         sys.exit("Commit your changes first.")
     run("git", "fetch", "origin", "main")
