@@ -26,9 +26,9 @@
 
 #define RELEASES      "https://github.com/bryjohns/airplay-esp32/releases/"
 #define CHIP          CONFIG_IDF_TARGET
-#define FIRST_LOOK_US (2 * 60 * 1000000LL)
+#define FIRST_LOOK_US (2 * 60LL * 1000000)
 #define RETRY_US      (3600 * 1000000LL)
-#define PERIOD_US     (24 * 3600 * 1000000LL)
+#define PERIOD_US     (24 * 3600LL * 1000000)
 #define TIMEOUT_MS    8000
 #define HTTP_BUFFER   2048 // GitHub redirects to addresses of about 1 KB
 #define MAX_REDIRECTS 4

@@ -74,6 +74,8 @@ rice_get(bits_t *b, uint32_t k, uint32_t scale, uint32_t full_bits) {
   if (k == 1U) {
     return ones;
   }
+  // k is 1 or more: see alac_stereo16_t.
+  // NOLINTNEXTLINE(clang-analyzer-core.BitwiseShift)
   const uint32_t v = b->bits >> (32U - k);
   uint32_t n = ones * scale;
   if (v >= 2U) {
@@ -100,6 +102,7 @@ static bool residuals_get(bits_t *in, const alac_stereo16_t *d,
     while ((m >> log2) > 1U) {
       log2++;
     }
+    // NOLINTNEXTLINE(clang-analyzer-core.BitwiseShift): m is 3 or more
     while ((m >> log2) == 0U) {
       log2--;
     }

@@ -135,7 +135,7 @@ static int receive(int sock, void *buf, size_t len, int64_t deadline) {
     return -1;
   }
   const struct timeval tv = {.tv_sec = left / 1000000,
-                             .tv_usec = left % 1000000};
+                             .tv_usec = (suseconds_t)(left % 1000000)};
   setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   return recv(sock, buf, len, 0);
 }

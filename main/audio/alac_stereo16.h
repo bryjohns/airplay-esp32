@@ -14,7 +14,7 @@
 #define ALAC_STEREO16_OTHER   (-2) // valid, but not a case covered here
 
 typedef struct {
-  uint8_t pb, mb, kb;                    // from the stream's description
+  uint8_t pb, mb, kb;                    // from the stream; kb is 1 to 16
   int32_t second[ALAC_STEREO16_SAMPLES]; // working memory
 } alac_stereo16_t;
 

@@ -20,7 +20,7 @@
 #include "update_c3.h"
 
 #define CONNECTED_BIT    BIT0
-#define RETRY_DELAY_US   (500 * 1000)
+#define RETRY_DELAY_US   500000
 #define FAILS_PER_POWER  3
 #define TX_POWER_FULL    80 // 20 dBm, in 0.25 dBm steps
 #define TX_POWER_REDUCED 34 // 8.5 dBm
@@ -257,11 +257,11 @@ bool wifi_wait_connected(uint32_t timeout_ms) {
          CONNECTED_BIT;
 }
 
-void wifi_get_mac_str(char *out, size_t len) {
+void wifi_get_mac_str(char *mac_str, size_t len) {
   uint8_t m[6];
   esp_read_mac(m, ESP_MAC_WIFI_STA);
-  snprintf(out, len, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3],
-           m[4], m[5]);
+  snprintf(mac_str, len, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2],
+           m[3], m[4], m[5]);
 }
 
 void wifi_set_hostname(const char *device_name) {

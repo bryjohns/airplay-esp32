@@ -23,7 +23,7 @@
 #include "wifi.h"
 
 #define SCAN_PERIOD_US (20 * 1000000LL)
-#define GIVE_UP_US     (5 * 60 * 1000000LL)
+#define GIVE_UP_US     (5 * 60LL * 1000000)
 #define MAX_NETWORKS   20
 #define BODY_MAX       512
 

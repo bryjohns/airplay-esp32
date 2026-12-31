@@ -30,6 +30,7 @@ CONFIGS=(
   "wrover-spdif|esp32|config/sdkconfig.defaults;config/sdkconfig.defaults.wrover;config/sdkconfig.defaults.spdif|"
   "esp32s2-usb|esp32s2|config/sdkconfig.defaults;config/sdkconfig.defaults.esp32s2;config/sdkconfig.defaults.usb|"
   "esp32c5|esp32c5|config/sdkconfig.defaults;config/sdkconfig.defaults.esp32c5|"
+  "esp32c3|esp32c3|config/sdkconfig.defaults;config/sdkconfig.defaults.esp32c3|"
   # clang can't target P4 rev 3+; the revision doesn't matter to linting.
   "esp32p4|esp32p4|config/sdkconfig.defaults;config/sdkconfig.defaults.esp32p4|CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y"
   "loud-esp32-s3|esp32s3|config/sdkconfig.defaults;config/sdkconfig.defaults.loud-esp32-s3|"

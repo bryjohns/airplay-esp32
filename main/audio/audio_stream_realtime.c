@@ -280,14 +280,14 @@ static void repair_put(const uint8_t *data, size_t len) {
   }
   repair->len = (uint16_t)len;
   memcpy(repair->data, data, len);
-  if (xQueueSend(s_repairs, &repair, 0) != pdTRUE) {
+  if (xQueueSend(s_repairs, (const void *)&repair, 0) != pdTRUE) {
     free(repair);
   }
 }
 
 static void repairs_clear(void) {
   repair_t *repair;
-  while (s_repairs && xQueueReceive(s_repairs, &repair, 0) == pdTRUE) {
+  while (s_repairs && xQueueReceive(s_repairs, (void *)&repair, 0) == pdTRUE) {
     free(repair);
   }
 }
@@ -302,7 +302,7 @@ static bool realtime_receive_packet(audio_stream_t *stream, uint8_t *packet,
   packet_report(state, stream, esp_timer_get_time());
 
   repair_t *repair;
-  if (xQueueReceive(s_repairs, &repair, 0) == pdTRUE) {
+  if (xQueueReceive(s_repairs, (void *)&repair, 0) == pdTRUE) {
     (void)realtime_handle_packet(stream, repair->data, repair->len);
     free(repair);
     return true;
