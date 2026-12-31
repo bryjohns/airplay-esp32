@@ -423,11 +423,15 @@ static void feed_led(const void *words, size_t frames) {
 
 static void playback_task(void *arg) {
   int16_t *pcm = malloc((size_t)(FRAME_SAMPLES + 1) * 2 * sizeof(int16_t));
-  int16_t *resample_buf = malloc(MAX_RESAMPLE_FRAMES * 2 * sizeof(int16_t));
+  // At 44100 audio_resample.c builds only stubs, even when the I2S clock
+  // follows a different source rate. Save that buffer for the stage on C3.
+  const bool can_resample = OUTPUT_RATE != 44100;
+  int16_t *resample_buf =
+      can_resample ? malloc(MAX_RESAMPLE_FRAMES * 2 * sizeof(int16_t)) : NULL;
   uint8_t *stage_buf = malloc(DESC_BYTES);
   out_bufs_t out;
   const bool out_ok = out_bufs_alloc(&out, MAX_RESAMPLE_FRAMES);
-  if (!pcm || !resample_buf || !stage_buf || !out_ok) {
+  if (!pcm || (can_resample && !resample_buf) || !stage_buf || !out_ok) {
     ESP_LOGE(TAG, "Failed to allocate buffers");
     free(pcm);
     playback_task_handle = NULL;
@@ -445,6 +449,8 @@ static void playback_task(void *arg) {
     uint32_t pending = s_pending_output_rate;
     if (pending != 0) {
       s_pending_output_rate = 0;
+      // Never prepend frames from the old clock to the new stream.
+      output_stage_init(&s_stage, stage_buf, DESC_BYTES);
       audio_output_set_sample_rate(pending);
       resample_reinit_needed = true;
     }
@@ -454,6 +460,8 @@ static void playback_task(void *arg) {
     }
     if (flush_requested) {
       flush_requested = false;
+      // Discard the unsent tail without resetting the free-running DMA cursor.
+      output_stage_init(&s_stage, stage_buf, DESC_BYTES);
       audio_resample_reset();
       audio_delay_reset();
       // The DMA ring is left running.  Stopping the channel to discard its
@@ -481,7 +489,7 @@ static void playback_task(void *arg) {
     if (samples > 0) {
       int16_t *play_buf = pcm;
       size_t play_samples = samples;
-      if (audio_resample_is_active()) {
+      if (can_resample && audio_resample_is_active()) {
         play_samples = audio_resample_process(pcm, samples, resample_buf,
                                               MAX_RESAMPLE_FRAMES);
         play_buf = resample_buf;
