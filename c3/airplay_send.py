@@ -439,6 +439,7 @@ def main():
         help="live mode: every 10 s hold everything for this many seconds, then deliver it at once",
     )
     ap.add_argument("--loss", type=float, default=0, help="live mode: lose this %% of packets")
+    ap.add_argument("--live-first", metavar="ALAC", help="play this live for 6 s, then change to FILE without stopping")
     ap.add_argument("--pause", action="store_true", help="pause for 3 s halfway through")
     a = ap.parse_args()
     stop = threading.Event()
@@ -466,6 +467,9 @@ def main():
     event = socket.create_connection((a.host, r["eventPort"]), 5)
     threading.Thread(target=ptp, args=(a.host, stop), daemon=True).start()
     c.plist("SETPEERS", "rtsp://x/1", [me])
+    if a.live_first:
+        play_live(c, argparse.Namespace(**{**vars(a), "file": a.live_first, "seconds": 4}), threading.Event())
+        say("changing to buffered")
     (play_live if live else play_buffered)(c, a, stop)
     try:
         c.plist("TEARDOWN", "rtsp://x/1", {"streams": [{"type": 96 if live else 103}]})

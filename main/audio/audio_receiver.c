@@ -331,6 +331,17 @@ void audio_receiver_set_format(const audio_format_t *format) {
   receiver.realtime_stream->format = *format;
   receiver.buffered_stream->format = *format;
 
+  // An app can change from live to buffered within a session. The AAC decoder
+  // only fits once the memory of the packed live stream is free.
+  if (AUDIO_TIMELINE_PACKED && receiver.engine_v2_ready &&
+      receiver.stream == receiver.buffered_stream &&
+      receiver.engine_v2.timeline.frame_samples !=
+          AUDIO_TIMELINE_FRAME_SAMPLES) {
+    audio_receiver_reset_engine_v2();
+    (void)audio_engine_v2_set_frame_samples(&receiver.engine_v2,
+                                            AUDIO_TIMELINE_FRAME_SAMPLES);
+  }
+
   // The decode worker task may be inside audio_decoder_decode() right now.
   if (receiver.decoder_mutex) {
     xSemaphoreTake(receiver.decoder_mutex, portMAX_DELAY);
