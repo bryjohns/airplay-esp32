@@ -566,9 +566,8 @@ static void client_task(void *pvParameters) {
     if (pr == PROCESS_STOP) {
       goto cleanup;
     }
-    if (!slot->claimed &&
-        (xTaskGetTickCount() - connect_tick) >=
-            pdMS_TO_TICKS(UNCLAIMED_MAX_LIFETIME_S * 1000)) {
+    if (!slot->claimed && (xTaskGetTickCount() - connect_tick) >=
+                              pdMS_TO_TICKS(UNCLAIMED_MAX_LIFETIME_S * 1000)) {
       ESP_LOGI(TAG, "Unclaimed slot %d reached max lifetime", slot_idx);
       break;
     }
@@ -901,11 +900,11 @@ static void server_task(void *pvParameters) {
       // Start new client task immediately. It blocks on the mutex if it tries
       // to claim before this section ends.
       clients[new_slot].task = NULL;
-      BaseType_t task_ret = xTaskCreate(
-          client_task,
-          clients[new_slot].is_probe ? "rtsp_probe" : "rtsp_client",
-          PROBE_STACK_SIZE, (void *)(intptr_t)new_slot, 5,
-          &clients[new_slot].task);
+      BaseType_t task_ret =
+          xTaskCreate(client_task,
+                      clients[new_slot].is_probe ? "rtsp_probe" : "rtsp_client",
+                      PROBE_STACK_SIZE, (void *)(intptr_t)new_slot, 5,
+                      &clients[new_slot].task);
       if (task_ret != pdPASS) {
         ESP_LOGW(TAG, "Failed to create client task, refusing connection");
         clients[new_slot].socket = -1;
