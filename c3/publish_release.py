@@ -8,6 +8,7 @@ Speakers with an older version install it within a day, so test it on a real spe
 
 import argparse
 import hashlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -78,8 +79,10 @@ def main():
             return
         notes = f"{a.notes}\n\nSource: this repository at tag `v{version}`, under GPL-3.0-or-later."
         # A draft until every file is there, as speakers may look at any moment.
-        run("gh", "release", "create", f"v{version}", *files, "--draft", "--target", commit)
-        run("gh", "release", "edit", f"v{version}", "--draft=false", "--latest", "--notes", notes.strip())
+        repo = re.search(r"github\.com/([^/]+/[^/]+)/releases", source)[1]
+        release = (f"v{version}", "--repo", repo)
+        run("gh", "release", "create", *release, *files, "--draft", "--target", commit, "--notes", notes.strip())
+        run("gh", "release", "edit", *release, "--draft=false", "--latest")
     print(f"Published v{version}")
 
 
