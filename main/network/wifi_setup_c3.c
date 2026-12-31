@@ -127,15 +127,25 @@ static bool password_fits(const char *password) {
   return true;
 }
 
+// Without a password, the speaker stays on the network that it knows.
+static bool save_network(const char *ssid, const char *password) {
+  if (!password) {
+    char saved[33];
+    return settings_get_wifi_ssid(saved, sizeof(saved)) == ESP_OK &&
+           strcmp(ssid, saved) == 0;
+  }
+  return password_fits(password) &&
+         settings_set_wifi_credentials(ssid, password) == ESP_OK;
+}
+
 static bool save(const char *body) {
   cJSON *form = cJSON_Parse(body);
   const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(form, "name"));
   const char *ssid = cJSON_GetStringValue(cJSON_GetObjectItem(form, "ssid"));
   const char *password =
       cJSON_GetStringValue(cJSON_GetObjectItem(form, "password"));
-  const bool ok = name && ssid && password && name[0] && strlen(name) <= 63 &&
-                  password_fits(password) &&
-                  settings_set_wifi_credentials(ssid, password) == ESP_OK &&
+  const bool ok = name && ssid && name[0] && strlen(name) <= 63 &&
+                  save_network(ssid, password) &&
                   settings_set_device_name(name) == ESP_OK;
   cJSON_Delete(form);
   return ok;

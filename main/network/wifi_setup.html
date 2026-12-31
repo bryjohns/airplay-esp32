@@ -50,25 +50,31 @@ const PROBLEMS = {
   missing: s => `The speaker could not find “${s}”. Check that the router is on, close enough, and has 2.4 GHz Wi-Fi.`,
   other: s => `The speaker could not join “${s}”. Try again.`,
 };
-let networks = [];
+let networks = [], saved = {};
 
 function chosen() {
   const n = networks[$("network").value];
   $("other").hidden = !!n;
   $("other").required = !n;
   $("secret").hidden = !!n && n.open;
-  return n ? n.ssid : $("other").value;
+  const ssid = n ? n.ssid : $("other").value;
+  $("password").placeholder = keeps(ssid) ? "Leave empty to keep the saved one" : "";
+  return ssid;
+}
+
+function keeps(ssid) {
+  return !!ssid && ssid === saved.ssid && saved.problem !== "password";
 }
 
 async function load() {
-  const state = await (await fetch("/state")).json();
+  const state = saved = await (await fetch("/state")).json();
   networks = state.networks || [];
-  $("name").value = state.name;
+  $("name").value ||= state.name; // may have been typed already
   $("network").replaceChildren(
     ...networks.map((n, i) => new Option(n.ssid + (n.signal < -75 ? " (weak)" : ""), i)),
     new Option("Another network…", "other"));
-  const saved = networks.findIndex(n => n.ssid === state.ssid);
-  if (saved >= 0) $("network").value = saved;
+  const known = networks.findIndex(n => n.ssid === state.ssid);
+  if (known >= 0) $("network").value = known;
   else if (state.ssid) { $("network").value = "other"; $("other").value = state.ssid; }
   if (state.problem) {
     $("problem").textContent = PROBLEMS[state.problem](state.ssid);
@@ -89,9 +95,13 @@ $("show").onchange = e => $("password").type = e.target.checked ? "text" : "pass
 $("form").onsubmit = async e => {
   e.preventDefault();
   const ssid = chosen(), bytes = s => new TextEncoder().encode(s).length;
-  const password = $("secret").hidden ? "" : $("password").value;
+  let password = $("secret").hidden ? "" : $("password").value;
   const name = $("name").value.trim();
   if (!name || bytes(name) > 63) return fail("Choose a shorter speaker name.");
+  if (!password && !$("secret").hidden) {
+    if (keeps(ssid)) password = undefined; // not sent: the speaker keeps its own
+    else if (networks[$("network").value]) return fail("Type the password of your Wi-Fi.");
+  }
   if (password && bytes(password) < 8) return fail("A Wi-Fi password has at least 8 characters.");
   $("save").disabled = true;
   try {
